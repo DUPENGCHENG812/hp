@@ -1,5 +1,15 @@
 # ThermoLab GUI acceptance screenshots
 
+## Phase 2 runtime and device communications
+
+Actual Qt captures on Linux at 1366×768, 100% scaling / 96 logical DPI. The Hardware display is backed by the loopback synthetic LR8450 server. The fixture does not contact real instruments. The three captures use temporary settings and synthetic channel values.
+
+| File | View |
+|---|---|
+| [phase2-device-state.png](phase2-device-state.png) | Device and live LR8450 reception state |
+| [phase2-system-diagnostics.png](phase2-system-diagnostics.png) | Background queue, timing and polling diagnostics |
+| [phase2-multichannel-trends.png](phase2-multichannel-trends.png) | 64-channel acquisition with six primary Y axes |
+
 ## Phase 1 performance and diagnostics
 
 Captured from the running Qt application at commit `42af933`, using a fresh synthetic profile on a Linux virtual screen. Both captures use 1366×768 at 100% / 96 logical DPI.

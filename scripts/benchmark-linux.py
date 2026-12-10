@@ -30,6 +30,7 @@ parser.add_argument('--seconds', type=int, default=10)
 parser.add_argument('--output', type=Path, required=True)
 parser.add_argument('--screenshot', type=Path)
 parser.add_argument('--diagnostics', action='store_true')
+parser.add_argument('--runtime', action='store_true', help='Benchmark the Phase 2 threaded runtime')
 parser.add_argument('--diagnostic-view', action='store_true')
 args = parser.parse_args()
 metrics = defaultdict(lambda: array("d"))
@@ -38,13 +39,13 @@ sample_times, rss, queues = array("d"), [], []
 def profile(cls, attribute, label):
     original = getattr(cls, attribute)
     @wraps(original)
-    def timed(self, *args, **kwargs):
+    def timed(self, *parameters, **kwargs):
         start = monotonic()
         try:
-            return original(self, *args, **kwargs)
+            return original(self, *parameters, **kwargs)
         finally:
             metrics[label].append((monotonic() - start) * 1000)
-            if label == 'sample':
+            if label == ('runtime_cycle' if args.runtime else 'sample'):
                 sample_times.append(start)
     setattr(cls, attribute, timed)
 
@@ -59,6 +60,13 @@ for cls, attr, name in [(MainWindow, 'sample', 'sample'), (MainWindow, 'sample_c
                         (ExperimentFiles, '_write', 'csv_write')]:
     profile(cls, attr, name)
 
+if args.runtime:
+    from hp_atp.core.experiment_runtime import ExperimentRuntime
+    from hp_atp.gui.runtime_views import RecorderView
+    profile(ExperimentRuntime, "step", "runtime_cycle")
+    profile(RecorderView, "stop", "record_stop_request")
+
+
 def summary(points):
     if not points:
         return {'n': 0}
@@ -71,14 +79,18 @@ with TemporaryDirectory(prefix='thermolab-bench-') as temp:
     os.chdir(temp)
     session = SimulationSession(MockClient(SimulationConfig.load()))
     config = replace(ConfigManager.defaults(), data_directory=str(Path(temp) / 'records'))
-    window = MainWindow(config, session, Path(temp) / 'runtime/refprop.json')
+    runtime_options = {"background": True} if args.runtime else {}
+    window = MainWindow(config, session, Path(temp) / 'runtime/refprop.json', **runtime_options)
     window.showMaximized()
     app.processEvents()
     ready_ms = (monotonic() - startup) * 1000
     if args.scenario != 'idle':
         window.toggle_simulation()
         window.refresh()
-        session.start()
+        if args.runtime:
+            window.engine.invoke("control_action", "start", "manual")
+        else:
+            session.start()
     if args.scenario == 'multiaxis':
         from hp_atp.gui.trend_axes import AxisSpec
         keys = ('high', 'low', 'sa_temperature', 'ambient', 'power', 'fb_sa_fan')
@@ -117,8 +129,9 @@ with TemporaryDirectory(prefix='thermolab-bench-') as temp:
             rss.append(next(int(line.split()[1]) / 1024 for line in status if line.startswith('VmRSS:')))
         if args.seconds >= 600 and len(rss) % 300 == 0:
             print(f"{monotonic() - started:.0f} s · {rss[-1]:.1f} MiB", flush=True)
-        if window.recorder.files:
-            queues.append(getattr(window.recorder.files, "queue_peak", len(window.recorder.files._pending)))
+        if files := window.recorder.files:
+            queues.append(files.queue_length if args.runtime else files.queue_peak
+                          if hasattr(files, "queue_peak") else len(files._pending))
     monitor.timeout.connect(collect)
     monitor.start()
     collect()
@@ -131,8 +144,8 @@ with TemporaryDirectory(prefix='thermolab-bench-') as temp:
     cpu = 100 * (process_time() - cpu_started) / elapsed
     ping.stop()
     monitor.stop()
-    final_state = str(session.state)
-    alarm = session.alarm
+    final_state = str(window.session.state)
+    alarm = window.session.alarm
     if args.screenshot:
         window.grab().save(str(args.screenshot))
     stop_ms = None
