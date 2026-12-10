@@ -32,21 +32,23 @@ class StartupChecks(QObject):
         self.poll.timeout.connect(self.update_com)
         self.refprop = CheckRow("REFPROP", "device_checking", "pending")
         self.rows = {}
-        self.runtime_rows = ()
+        self.runtime_rows = {}
         self.network = {key: InstrumentCheck(self) for key in ("device_logger", "device_meter")}
         for key, probe in self.network.items():
             probe.finished.connect(lambda status, detail, device=key: self.network_result(device, status, detail))
 
     def snapshot(self):
-        return (self.refprop, *self.rows.values(), *self.runtime_rows)
+        combined = {**self.rows, **self.runtime_rows}
+        return (self.refprop, *combined.values())
 
     def update_runtime(self, devices):
-        names = {"logger": "LR8450", "meter": "WT1806R", "simulation": "Simulation"}
         tones = {"receiving": "success", "connected": "primary", "connecting": "pending",
                  "reconnecting": "warning", "timeout": "danger", "error": "danger"}
-        rows = tuple(CheckRow(name, "link_" + devices[key].state,
-                              tones.get(devices[key].state, "neutral"))
-                     for key, name in names.items() if key in devices)
+        rows = {}
+        for key, display in (("logger", "device_logger"), ("meter", "device_meter"), ("simulation", "Simulation")):
+            if key in devices and (devices[key].state not in ("disconnected", "unconfigured") or key == "simulation"):
+                state = devices[key].state
+                rows[display] = CheckRow(display, "link_" + state, tones.get(state, "neutral"))
         if rows != self.runtime_rows:
             self.runtime_rows = rows
             self.changed.emit()
@@ -59,8 +61,8 @@ class StartupChecks(QObject):
         if not boards:
             boards = (("board", CheckRow("device_boards", "home_device_unconfigured", "warning")),)
         instruments = tuple(
-            (key, replace(self.rows[key], device=model) if key in self.rows else
-             CheckRow(model, "device_check_failed", "warning"))
+            (key, replace(self.runtime_rows.get(key) or self.rows.get(key) or
+                          CheckRow(model, "device_check_failed", "warning"), device=model))
             for key, model in (("device_logger", "HIOKI LR8450"), ("device_meter", "YOKOGAWA WT1806R"))
         )
         return boards + instruments

@@ -568,6 +568,7 @@ class MainWindow(QMainWindow):
         if self.engine:
             if self.logger_debug is not None:
                 self.logger_debug.reject()
+            self.startup_checks.network["device_logger"].cancel()
             self.engine.invoke("switch", RunMode(mode))
             self.consume_runtime()
             return
@@ -683,6 +684,7 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, self.tr_key("logger_debug"), self.tr_key(str(exc)))
                 return
             if self.engine:
+                self.startup_checks.network["device_logger"].cancel()
                 self.engine.invoke("debug_logger", True)
             else:
                 self.circuit_logger.cancel()
@@ -1541,6 +1543,7 @@ class MainWindow(QMainWindow):
             tones = {"receiving": "success", "connected": "primary", "connecting": "pending",
                      "reconnecting": "warning", "timeout": "danger", "error": "danger"}
             statuses["connection"] = (self.tr_key("link_" + logger_state), tones.get(logger_state, "neutral"))
+            statuses["status"] = (self.tr_key("hardware_monitor_only"), "primary")
         if self.stack.currentWidget() is self.home:
             self.home.update_indicators(self.monitor_frame, self.monitor_catalog(), self.measurements.control_inputs)
             self.show_stability(self._stability_result)
