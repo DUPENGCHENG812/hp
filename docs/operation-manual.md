@@ -6,38 +6,42 @@
 
 | 任务 | 推荐顺序 |
 | --- | --- |
-| 首次安装 | 安装 Python 3.12 → 安装依赖 → 启动进入主页 |
-| 更新现有版本 | 结束记录并关闭 → 备份 → 更新源码 → 启动并核对配置 |
+| 首次安装 | 选择 EXE、离线 ZIP 或联网源码安装 → 启动进入主页 |
+| 更新现有版本 | 结束记录并关闭 → 备份 → 更新安装包或源码 → 启动并核对配置 |
 | 采集现场数据 | 选择 Hardware → 配置 LR8450 LAN → 绑定测定项目和频道 → 核对实测值 → 选定记录项目 → 记录 → 导出 Excel |
 | 验证公式或报警 | 配置测点和演算 → 进入「テストモード」 → 输入测试值 → 确认显示、判定和日志 → 退出 |
 | 演练控制与指令反馈 | 启用「テストシミュレーション」 → 打开「制御」 → 验证模拟起停和反馈 → 停止并退出模拟 |
 
 ## 2. 安装、启动与升级
 
-### 首次安装
+### EXE 安装
 
-1. 安装 64 位 Python 3.12 和 Python Launcher。用 `py -3.12 --version` 确认版本。
-2. 解压源码。在包含 `main.py` 和 `pyproject.toml` 的项目根目录打开 PowerShell。
-3. 安装依赖并启动。
+1. 从 [GitHub Releases](https://github.com/DUPENGCHENG812/hp/releases) 下载 `ThermoLab_Setup.exe`。安装前可用 PowerShell 的 `Get-FileHash .\ThermoLab_Setup.exe -Algorithm SHA256` 与同一版本的 `SHA256SUMS.txt` 核对。
+2. 双击安装程序，完成后从开始菜单启动。安装器包含运行所需的 Python 和依赖。默认安装路径为 `%LOCALAPPDATA%\Programs\ThermLab`。
+3. 每用户设置、日志和默认实验数据存放在 `%LOCALAPPDATA%\ThermLab\runtime`。REFPROP 和现场仪表驱动按设备要求另行配置。
+
+### 离线 ZIP 安装
+
+1. 安装 64 位 Python 3.12 及 Python Launcher，用 `py -3.12 --version` 核对版本。
+2. 从同一 Release 下载 `ThermoLab_Offline.zip`，完整解压到可写目录，保留其中的 `wheels` 文件夹。Release 页自动生成的 `Source code (zip)` 不含依赖 wheel。
+3. 在包含 `main.py` 的目录运行以下命令。安装脚本只查找解压后的本地 wheel，每次日常启动只运行第二条。
 
    ```powershell
-   .\scripts\setup.bat
+   .\scripts\setup-offline.bat
    .\scripts\run.bat
    ```
 
-4. 首次启动直接进入主页。内置测定项目在无数据时显示「—」。
-5. 从窗口底部打开「起動時チェック」，查看 REFPROP、串口和仪表 TCP 诊断结果。可按需切换到「設定 → 一般」修改语言，保存后重启。
+同一公司有多台电脑时，可在联网的 Windows x64 电脑运行 `.\scripts\prepare-offline.bat`，将生成的 `dist\ThermoLab_Offline.zip` 带到离线电脑。联网开发机可继续用 `.\scripts\setup.bat` 安装源码环境。若联网安装提示找不到 `setuptools>=68`，检查公司代理或批准的 Python 镜像后重试。
 
-日常启动只运行 `.\scripts\run.bat`。首次部署、依赖更新或虚拟环境损坏时才需要重新安装依赖。
+首次启动进入主页，内置测定项目在无数据时显示「—」。从窗口底部打开「起動時チェック」可查看 REFPROP、串口和仪表 TCP 诊断。
 
 ### 升级现有版本
 
-1. 结束正在进行的记录，关闭 ThermoLab，并备份原项目和实验记录目录。
-2. 原目录更新时，保留 `.venv` 和 `runtime`。如果新版依赖没有变，更新源码后直接运行 `.\scripts\run.bat`。
-3. 如果解压到新目录，把旧版 `runtime` 复制过去，现场数据若保存在独立目录则保留其原位置。在新目录运行一次 `.\scripts\setup.bat`，再启动。
-4. 核对默认回路、Logger 连接参数、REFPROP 路径和旧记录是否可见。
-
-如果安装出现 `No matching distribution found for setuptools>=68`，先核对公司代理或公司批准的 Python 软件包镜像是否可用。连接恢复后重跑安装脚本。
+1. 结束记录并关闭软件，备份 `runtime` 及另行设置的实验数据目录。
+2. **EXE → EXE**：运行新版安装器更新程序。安装器与运行目录分开，继续使用原来的 `%LOCALAPPDATA%\ThermLab\runtime`。
+3. **源码／ZIP → ZIP**：把新版解压至新目录，复制旧目录中的 `runtime`，再运行新版的 `setup-offline.bat`。如在原目录更新，先备份并替换旧 `wheels`，保留 `runtime` 和已有的兼容 `.venv`。
+4. **源码／ZIP → EXE**：关闭两个版本，将旧 `runtime` 复制到 `%LOCALAPPDATA%\ThermLab\runtime`。如果目标已保存配置，先备份后选择需要迁移的文件。
+5. 使用绝对路径的实验数据保留在原位置。首次启动后核对默认回路、Logger 设置、REFPROP 路径和历史记录。
 
 ## 3. 主界面与实时监测
 

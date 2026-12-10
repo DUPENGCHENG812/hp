@@ -49,6 +49,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="HP-ATP v0.1")
     parser.add_argument("--config", type=Path, default=Path("runtime/settings.json"))
     parser.add_argument("--check", action="store_true", help="Run the headless startup check")
+    parser.add_argument("--smoke-test", action="store_true", help="Open the dashboard briefly and verify GUI startup")
     parser.add_argument("--logger-debug", action="store_true", help="Open only the LR8450 debugger")
     parser.add_argument("--reset-config", action="store_true", help="Restore default settings and exit")
     parser.add_argument("--simulation-config", type=Path, default=Path("runtime/simulation.json"))
@@ -81,7 +82,7 @@ def main() -> int:
         if args.check:
             print(f"HP-ATP v0.1 | {settings.mode} | {StateMachine().state}")
             return 0
-        from PySide6.QtCore import QLibraryInfo, QLocale, QTranslator
+        from PySide6.QtCore import QLibraryInfo, QLocale, QTimer, QTranslator
         from PySide6.QtGui import QIcon, QPixmap
         from PySide6.QtWidgets import QApplication
 
@@ -116,6 +117,8 @@ def main() -> int:
             return app.exec()
         window = MainWindow(settings, SimulationSession(MockClient(config)), config_manager=config_manager)
         window.show()
+        if args.smoke_test:
+            QTimer.singleShot(200, lambda: app.exit(0 if window.isVisible() else 1))
         return app.exec()
     except (ImportError, OSError, ValueError, TypeError, KeyError) as exc:
         logger.exception("HP-ATP startup failed")

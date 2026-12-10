@@ -12,15 +12,32 @@ Heat Pump Automated Test Platform
 
 设置页按应用、实验室及诊断分组。主页和设置均可打开设备连接设置。应用启动时检查 REFPROP 状态、系统 COM 口和已配置的仪表 TCP 端口，结果可从底栏「启动检查」查看。设置中的数据目录和日志选项在下次启动时生效。
 
-## Windows
+## Windows 安装
 
-安装 Python 3.12（包含 Python Launcher），在项目根目录运行。
+从 [GitHub Releases](https://github.com/DUPENGCHENG812/hp/releases) 下载发布附件。
 
-```bat
-scripts\setup.bat
-scripts\run.bat
-.venv\Scripts\python.exe -m pytest
+| 安装方式 | 适用环境 | 步骤 |
+| --- | --- | --- |
+| `ThermoLab_Setup.exe` | Windows x64，离线使用，程序自带 Python 运行环境 | 运行 EXE 安装，从开始菜单启动 |
+| `ThermoLab_Offline.zip` | 已安装 64 位 Python 3.12 和 Python Launcher，需要源码或 BAT 启动 | 完整解压，运行 `scripts\setup-offline.bat`，再运行 `scripts\run.bat` |
+| GitHub 源码 | 可联网的开发电脑 | 运行 `scripts\setup.bat`，再运行 `scripts\run.bat` |
+
+离线 ZIP 的 `wheels` 目录含 Windows x64 Python 3.12 所需的运行、测试和构建依赖。GitHub 自动生成的 `Source code (zip)` 是源码快照。自行制作离线包时，在能访问 PyPI 或公司镜像的 Windows x64 电脑上运行 `scripts\prepare-offline.bat`，然后把 `dist\ThermoLab_Offline.zip` 复制到目标电脑。
+
+```powershell
+.\scripts\prepare-offline.bat
+Get-FileHash .\dist\ThermoLab_Offline.zip -Algorithm SHA256
 ```
+
+发布附件的哈希见同一 Release 中的 `SHA256SUMS.txt`。安装包带有 Python 软件依赖，现场仪表驱动和授权 REFPROP 仍需单独安装。
+
+### 升级
+
+关闭软件并备份 `runtime` 及单独指定的实验数据目录后再升级。EXE 版运行新版安装器，继续使用 `%LOCALAPPDATA%\ThermLab\runtime`。源码／离线 ZIP 版可解压到新目录，复制原 `runtime` 后重新运行对应安装脚本。保留实验数据的自定义绝对路径，并在首次启动后核对配置与历史记录。现有日常启动命令仍是 `scripts\run.bat`。
+
+### 发布新版本
+
+更新 `pyproject.toml` 中的版本并合并代码后，在该提交创建和推送同版本的 `vX.Y.Z` 标签。`Windows packages` 工作流使用 Python 3.12 x64、PyInstaller 和 Inno Setup 构建。它在 Windows runner 封锁网络的情况下验证两个包可以安装、启动及保留升级前的配置和实验数据。验证通过后，工作流创建对应的 GitHub Release 并上传两种安装包及校验文件。手动运行工作流可先验证普通分支，并从该次运行下载制品。
 
 ## Linux
 

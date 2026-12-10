@@ -25,8 +25,8 @@
 .\scripts\build-windows.ps1
 ```
 
-脚本创建独立构建环境，运行测试，生成 `dist/ThermLab/ThermLab.exe`（PyInstaller onedir），再生成 `dist/installer/ThermLab_Setup.exe`。构建使用 `pyproject.toml` 中的软件版本。公司使用代理或镜像时，构建电脑需要能安装依赖。开发用 BAT 入口仍可用。
+脚本创建独立构建环境，运行测试，生成 `dist/ThermLab/ThermLab.exe`（PyInstaller onedir），再生成 `dist/installer/ThermoLab_Setup.exe`。构建使用 `pyproject.toml` 中的软件版本。公司使用代理或镜像时，构建电脑需要能安装依赖。开发用 BAT 入口仍可用。
 
 安装目录为当前用户的 `%LOCALAPPDATA%\Programs\ThermLab`。配置、日志和默认记录位于 `%LOCALAPPDATA%\ThermLab\runtime`。从开发版迁移时，先退出应用，再把原 `runtime` 复制到该位置。若原配置使用绝对实验数据路径，按现场配置保留其原目录。后续安装更新使用同一安装标识和相同的数据路径。
 
-LR8450 LAN 通过网络通信。REFPROP DLL 和授权安装需在目标电脑单独配置。现场 P 板串口和功率计所需驱动待确认，GP-IB 驱动未纳入本安装脚本。在无 Python 的 Windows 上验收安装、启动、快捷方式、Excel 导出、升级保留数据和卸载，并用现场设备核对网络配置。当前 Linux 工作区没有生成或运行 Windows 安装包。
+LR8450 LAN 通过网络通信。REFPROP DLL 和授权安装需在目标电脑单独配置。现场 P 板串口和功率计所需驱动待确认，GP-IB 驱动未纳入本安装脚本。仓库的 Windows 发布工作流验证离线安装、GUI 启动及升级保留数据，并在版本标签验证通过后发布两个安装包。现场部署时可另外核对快捷方式、Excel 导出及设备网络配置。

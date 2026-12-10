@@ -1,0 +1,88 @@
+name: Windows packages
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/windows-release.yml'
+      - 'scripts/**'
+      - 'packaging/**'
+      - 'pyproject.toml'
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          architecture: 'x64'
+      - name: Check release tag
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          $version = python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])'
+          if ($LASTEXITCODE -ne 0 -or $env:GITHUB_REF_NAME -cne "v$version") {
+            throw 'Release tag must match the project version in pyproject.toml.'
+          }
+      - name: Build source and wheel archive
+        shell: cmd
+        run: scripts\prepare-offline.bat
+      - name: Build EXE installer
+        shell: pwsh
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (!(Test-Path -LiteralPath $iscc)) {
+            choco install innosetup --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed.' }
+          }
+          $expanded = Join-Path $env:RUNNER_TEMP 'bundle-for-build'
+          Expand-Archive -LiteralPath 'dist/ThermoLab_Offline.zip' -DestinationPath $expanded
+          .\scripts\build-windows.ps1 -InnoCompiler $iscc -Wheelhouse (Join-Path $expanded 'wheels')
+      - name: Verify clean offline installation, startup and upgrade
+        shell: powershell
+        run: |
+          .\scripts\test-offline-release.ps1 -OfflineZip 'dist/ThermoLab_Offline.zip' -Installer 'dist/installer/ThermoLab_Setup.exe' -BlockNetwork
+      - name: Calculate release checksums
+        shell: pwsh
+        run: |
+          $paths = 'dist/ThermoLab_Offline.zip', 'dist/installer/ThermoLab_Setup.exe'
+          Get-FileHash -LiteralPath $paths -Algorithm SHA256 | ForEach-Object {
+            "$($_.Hash.ToLowerInvariant())  $([IO.Path]::GetFileName($_.Path))"
+          } | Set-Content 'dist/SHA256SUMS.txt' -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ThermoLab-Windows-x64
+          if-no-files-found: error
+          path: |
+            dist/ThermoLab_Offline.zip
+            dist/installer/ThermoLab_Setup.exe
+            dist/SHA256SUMS.txt
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ThermoLab-Windows-x64
+          path: release
+      - name: Publish verified installers to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$RELEASE_TAG" \
+            release/ThermoLab_Offline.zip release/installer/ThermoLab_Setup.exe release/SHA256SUMS.txt \
+            --verify-tag --generate-notes --title "ThermoLab $RELEASE_TAG"

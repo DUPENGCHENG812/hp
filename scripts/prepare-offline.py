@@ -1,0 +1,79 @@
+"""Build the self-contained dependency archive on Windows with Python 3.12 x64."""
+
+import argparse
+from pathlib import Path
+import subprocess
+import sys
+import sysconfig
+from tempfile import TemporaryDirectory
+import tomllib
+from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
+
+ROOT = Path(__file__).resolve().parent.parent
+SOURCE_FILES = {
+    "src": {".py", ".json", ".png"},
+    "scripts": {".bat", ".ps1", ".py"},
+    "packaging": {".iss"},
+    "tests": {".py"},
+    "docs": {".md", ".png"},
+}
+
+
+def requirements():
+    spec = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    project = spec["project"]
+    extras = project["optional-dependencies"]
+    return [
+        *spec["build-system"]["requires"], "wheel",
+        *project["dependencies"], *extras["test"], *extras["installer"],
+    ]
+
+
+def source_files():
+    for name in ("README.md", "main.py", "pyproject.toml"):
+        yield ROOT / name
+    for directory, suffixes in SOURCE_FILES.items():
+        for path in sorted((ROOT / directory).rglob("*")):
+            if path.suffix in suffixes and path.is_file() and not path.is_symlink():
+                yield path
+
+
+def prepare(output):
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix="thermolab-offline-", dir=output.parent) as work:
+        staging = Path(work)
+        wheelhouse = staging / "wheels"
+        wheelhouse.mkdir()
+        pins = staging / "requirements.txt"
+        pins.write_text("\n".join(requirements()) + "\n", encoding="utf-8")
+        subprocess.run([
+            sys.executable, "-m", "pip", "--disable-pip-version-check", "download",
+            "--only-binary=:all:", "--dest", str(wheelhouse), "--requirement", str(pins),
+        ], cwd=ROOT, check=True)
+        archive = staging / output.name
+        with ZipFile(archive, "w", compression=ZIP_DEFLATED) as package:
+            for path in source_files():
+                package.write(path, path.relative_to(ROOT))
+            for path in sorted(wheelhouse.glob("*.whl")):
+                package.write(path, Path("wheels") / path.name, compress_type=ZIP_STORED)
+        archive.replace(output)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, default=ROOT / "dist/ThermoLab_Offline.zip")
+    args = parser.parse_args()
+    if sys.version_info[:2] != (3, 12) or sysconfig.get_platform() != "win-amd64":
+        parser.exit(1, "Run this script with Windows x64 Python 3.12 (py -3.12).\n")
+    output = args.output.resolve()
+    if output.suffix.lower() != ".zip":
+        parser.error("--output must end in .zip")
+    try:
+        prepare(output)
+    except (OSError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"Offline package build failed: {error}\n")
+    print(output)
+
+
+if __name__ == "__main__":
+    main()

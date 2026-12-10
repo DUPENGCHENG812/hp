@@ -1,8 +1,9 @@
-param([string]$InnoCompiler = '')
+param([string]$InnoCompiler = '', [string]$Wheelhouse = '')
 $ErrorActionPreference = 'Stop'
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
     throw 'Build the Windows installer on Windows.'
 }
+if ($Wheelhouse) { $Wheelhouse = (Resolve-Path -LiteralPath $Wheelhouse).Path }
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
     if (!$InnoCompiler) {
@@ -15,7 +16,12 @@ try {
     py -3.12 -m venv $buildEnv
     if ($LASTEXITCODE -ne 0) { throw 'Python 3.12 environment creation failed.' }
     $python = Join-Path $buildEnv 'Scripts\python.exe'
-    & $python -m pip install '.[test]' 'pyinstaller==6.16.0'
+    $pipOptions = @()
+    if ($Wheelhouse) {
+        $pipOptions = @('--no-index', '--find-links', $Wheelhouse, '--no-cache-dir',
+                        '--disable-pip-version-check', '--only-binary=:all:')
+    }
+    & $python -m pip install @pipOptions '.[test,installer]'
     if ($LASTEXITCODE -ne 0) { throw 'Dependency installation failed.' }
     & $python -m pytest -q
     if ($LASTEXITCODE -ne 0) { throw 'Tests failed.' }
@@ -25,7 +31,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'PyInstaller failed.' }
     & $InnoCompiler "/DAppVersion=$version" packaging\ThermLab.iss
     if ($LASTEXITCODE -ne 0) { throw 'Inno Setup failed.' }
-    Get-Item dist\installer\ThermLab_Setup.exe
+    Get-Item dist\installer\ThermoLab_Setup.exe
 } finally {
     Pop-Location
 }

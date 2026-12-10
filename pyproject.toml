@@ -19,6 +19,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+installer = ["pyinstaller==6.16.0"]
 test = ["pytest>=8,<10"]
 dev = [
     "pytest>=8,<10",
