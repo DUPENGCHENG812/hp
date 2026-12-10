@@ -47,7 +47,7 @@ def export_experiment(source: Path, destination: Path) -> Path:
 class ExperimentFiles:
     _MAX_PENDING_WRITES = 128
 
-    def __init__(self, root: Path, metadata: dict[str, object], *, origin="SIMULATION", monitor=False) -> None:
+    def __init__(self, root: Path, metadata: dict[str, object], *, origin="SIMULATION", monitor=False, diagnostics=None) -> None:
         self.directory = root / f"{origin}_Experiment_{datetime.now(UTC):%Y%m%d_%H%M%S}_{uuid4().hex[:8]}"
         self.directory.mkdir(parents=True, exist_ok=False)
         document = {**metadata, "origin": origin, "created_at": datetime.now(UTC).isoformat(),
@@ -68,6 +68,7 @@ class ExperimentFiles:
         self._pending: deque[Future[None]] = deque()
         self._failure: OSError | None = None
         self._streams = {}
+        self.diagnostics = diagnostics
         self._batch = None
         self.queue_peak = 0
 
@@ -101,7 +102,11 @@ class ExperimentFiles:
             self.check_writes()
             if len(self._pending) >= self._MAX_PENDING_WRITES:
                 raise OSError("Experiment CSV writer queue is full")
-            self._pending.append(self._writer.submit(self._write_batch, batch))
+            if self.diagnostics is not None and self.diagnostics.enabled:
+                future = self._writer.submit(self.diagnostics.measure, "csv", self._write_batch, batch)
+            else:
+                future = self._writer.submit(self._write_batch, batch)
+            self._pending.append(future)
             self.queue_peak = max(self.queue_peak, len(self._pending))
 
     def _write_batch(self, batch):

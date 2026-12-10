@@ -658,5 +658,22 @@
   "measurement_auto_width": "列幅を自動調整",
   "measurement_default_order": "既定の順序",
   "monitor_valid_marker": "✓",
-  "monitor_invalid_marker": "異常"
+  "monitor_invalid_marker": "異常",
+  "system_diagnostics": "システム診断",
+  "diagnostics_enable": "性能計測を有効にする",
+  "diagnostics_render_rate": "画面更新頻度",
+  "diagnostics_queue": "待機バッチ",
+  "diagnostics_overruns": "制御周期超過",
+  "diagnostics_columns": "平均 / P95 / 最大 (ms)",
+  "diagnostics_sample": "サンプリング処理",
+  "diagnostics_sample_period": "実測サンプリング周期",
+  "diagnostics_render": "画面更新",
+  "diagnostics_event_delay": "イベントループ遅延",
+  "diagnostics_acquisition": "データ取得・セッション処理",
+  "diagnostics_protection": "保護判定",
+  "diagnostics_control": "自動制御",
+  "diagnostics_dispatch": "指令送信",
+  "diagnostics_trend": "トレンド描画",
+  "diagnostics_refprop": "物性計算",
+  "diagnostics_csv": "CSV一括書き込み"
 }

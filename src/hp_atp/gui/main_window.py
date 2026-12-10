@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 from hp_atp import APP_NAME
 from hp_atp.acquisition.circuit_readings import CircuitReadings
 from hp_atp.acquisition.airflow import AIRFLOW_CHANNELS
+from hp_atp.acquisition.runtime import poll_inputs, simulation_frame
 from hp_atp.acquisition.monitor import monitor_values
 from hp_atp.acquisition.stability import StabilityConfig, StabilityMonitor, StabilityResult
 from hp_atp.gui.stability_settings import StabilityDialog
@@ -25,6 +26,8 @@ from hp_atp.core.automatic_control import AutomaticControl, Feedback
 from hp_atp.core.control_settings import ControlSettings
 from hp_atp.core.control_inputs import control_values
 from hp_atp.core.control_runtime import advance_controller
+from hp_atp.core.diagnostics import Diagnostics
+from hp_atp.gui.diagnostics import DiagnosticsPanel
 from hp_atp.core.paths import RuntimePaths
 from hp_atp.communication.mock_client import MockClient
 from hp_atp.gui.automatic_settings import AutomaticSettingsDialog
@@ -57,7 +60,6 @@ from hp_atp.gui.plans import PlanPage
 from hp_atp.gui.presenters import CircuitPresenter, ControlPresenter, StatusPresenter
 from hp_atp.gui.thermo import PropertySettings, ThermoPage
 from hp_atp.acquisition.registry import MeasurementRegistry
-from hp_atp.models.measurement import DataSource, Measurement, RunOrigin
 from hp_atp.core.run_mode import RunMode, RunModeManager
 from hp_atp.storage.experiment_plans import PlanStore
 from hp_atp.storage.circuit_layout import CircuitLayout, CircuitStore
@@ -136,14 +138,15 @@ class MainWindow(QMainWindow):
         self.registry_ready = False
         self.status_data = StatusPresenter(self.tr_key, self.startup_checks)
         self.control_data = ControlPresenter(self.tr_key)
-        self.recorder = Recorder(Path(settings.data_directory))
+        self.diagnostics = Diagnostics()
+        self.recorder = Recorder(Path(settings.data_directory), diagnostics=self.diagnostics)
         try:
             temperature_channels = {key for key, channel in self.channels.items() if channel.unit_si == "K"}
             properties = PropertyConfig.load(property_path, temperature_channels)
         except (OSError, ValueError) as exc:
             logging.getLogger(__name__).error("REFPROP configuration invalid: %s", exc)
             properties = PropertyConfig()
-        self.property_service = PropertyService(properties)
+        self.property_service = PropertyService(properties, diagnostics=self.diagnostics)
         self.thermo = ThermoPage(self.tr_key, self.property_service)
         self.settings_page = PropertySettings(
             self.tr_key, properties, property_path, self.property_service, self.channels,
@@ -151,9 +154,11 @@ class MainWindow(QMainWindow):
         )
         manager = config_manager if config_manager is not None else ConfigManager(self.paths.settings)
         self.language_settings = LanguageSettings(self.tr_key, manager, settings.language)
+        self.diagnostic_panel = DiagnosticsPanel(self.tr_key, self.diagnostics, self.diagnostic_status)
         self.settings_hub = SettingsHub(
             self.tr_key, self.language_settings, StorageSettings(self.tr_key, manager, settings), self.settings_page,
             self.open_connection_settings, self.open_circuit_library, self.startup_checks, self.open_analysis_settings,
+            self.diagnostic_panel,
         )
         self.result_cutoff = datetime.min.replace(tzinfo=UTC)
         self.last_system_state = session.state
@@ -281,7 +286,7 @@ class MainWindow(QMainWindow):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.sample)
         self.render_timer = QTimer(self, singleShot=True)
-        self.render_timer.timeout.connect(lambda: self.render(force=False))
+        self.render_timer.timeout.connect(lambda: self.diagnostics.measure("render", self.render, force=False))
         self.refresh()
         self.update_clock()
         self.timer.start(session.config.sample_ms)
@@ -1069,6 +1074,11 @@ class MainWindow(QMainWindow):
                     inputs.pop("eev", None)
             except ValueError:
                 inputs.pop("eev", None)
+        if self.diagnostics.enabled and controller and controller.state == "Running FB":
+            tick = self.session.client.clock()
+            self.diagnostics.increment("overruns", sum(
+                tick - loop.last > loop.config.period + self.session.config.sample_ms / 1000
+                for loop in controller.feedback.values()))
         mode = "TEST" if test else self.control_modes.currentData()
         snapshot = advance_controller(self.session, controller, settings, decision, inputs, mode,
                                       self.protection_test if test else None)
@@ -1147,7 +1157,7 @@ class MainWindow(QMainWindow):
     def refresh(self) -> None:
         self.sample()
         self.render_timer.stop()
-        self.render()
+        self.diagnostics.measure("render", self.render)
 
     def update_clock(self):
         clock_text = datetime.now().strftime("%H:%M:%S")
@@ -1170,9 +1180,16 @@ class MainWindow(QMainWindow):
             str(timedelta(seconds=int(total))) if total is not None else "—",
         )
 
+    def diagnostic_status(self):
+        service = self.property_service
+        task = f"{service.status} · {service.pending[0]}" if service.pending else service.status
+        return task, self.recorder.files.queue_length if self.recorder.files else 0
+
     def sample(self) -> None:
+        self.diagnostics.sample_started()
         try:
-            self.sample_cycle()
+            self.diagnostics.measure("sample", self.sample_cycle)
+            self.update_measurement_display()
         except Exception:
             logger.exception("Monitoring/control cycle failed")
             if (self.run_modes.mode == RunMode.SIMULATION
@@ -1192,11 +1209,9 @@ class MainWindow(QMainWindow):
             self.request_render()
 
     def sample_cycle(self) -> None:
-        if self.logger_debug is None and (self.run_modes.mode == RunMode.HARDWARE or
-                                           (self.run_modes.mode == RunMode.TEST and self.previous_mode == RunMode.HARDWARE)):
-            self.circuit_logger.poll()
-        if self.protection_test is None:
-            self.session.tick(dispatch=False)
+        self.diagnostics.measure("acquisition", poll_inputs, self.session, self.circuit_logger,
+                                 self.run_modes.mode, self.previous_mode,
+                    logger_debug=self.logger_debug is not None, testing=self.protection_test is not None)
         was_connected = self.last_connected
         self.last_connected = self.session.connected
         if (was_connected and not self.session.connected and self.recorder.state != "idle"
@@ -1215,43 +1230,33 @@ class MainWindow(QMainWindow):
         diagram = self.measurements.view()
         now = datetime.now(UTC)
         test = self.protection_test
-        simulated = dict(self.session.measurements)
-        if self.run_modes.mode == RunMode.SIMULATION and self.session.measurements_fresh:
-            stamp = max(sample.timestamp for sample in simulated.values())
-            for key, spec in self.session.config.actuators.items():
-                for prefix, values in (("set", self.session.setpoints), ("sent", self.session.dispatched),
-                                       ("fb", self.session.feedback)):
-                    if key in values:
-                        channel = f"{prefix}_{key}"
-                        simulated[channel] = Measurement(channel, stamp, float(values[key]), spec.unit or "1",
-                                                         RunOrigin.SIMULATION, DataSource.SIMULATED)
-        elif self.run_modes.mode == RunMode.SIMULATION:
-            simulated.clear()
         self.circuit_data.update(
             session=self.session, property_service=self.property_service,
-            want_diagram=self.stack.currentWidget() in (self.thermo, self.home), now=now,
+            want_diagram=(self.stack.currentWidget() is self.thermo or
+                          (self.stack.currentWidget() is self.home and not self.home.sections["ph"].isHidden())), now=now,
             overrides=test.inputs if test else None,
             test_generation=(self.test_id, test.generation) if test else None,
-            simulation=self.run_modes.mode == RunMode.SIMULATION, simulated=simulated,
+            simulation=self.run_modes.mode == RunMode.SIMULATION,
+            simulated=simulation_frame(self.session, self.run_modes.mode),
             airflow_formulas=self.home.airflow_formulas,
         )
         if self.run_modes.mode == RunMode.SIMULATION:
             self.circuit_data.model.cycle = self.current_calculation()
         self.monitor_frame = monitor_values(diagram, self.circuit_data.model, self.circuit_readings)
-        self.evaluate_monitor_limits(diagram, now, test)
+        self.diagnostics.measure("protection", self.evaluate_monitor_limits, diagram, now, test)
         stability = self.stability.update(self.monitor_frame.get(self.stability.settings.key), now.timestamp())
         self._stability_result = stability
-        if diagram is not None:
-            display = (self.circuit_data.frame, self.circuit_data.formulas, self.circuit_data.points,
-                       self.current_calculation(), tuple(self.home.precision.items()), self.circuit_data.generation)
-            if display != getattr(self, "_measurement_display", None):
-                self._measurement_display = display
-                self.home.update_circuit_metrics(*display[:4], self.circuit_readings)
         frame = self.circuit_data.frame
-        roles = self.circuit_readings.by_role(diagram, frame)
+        roles = self.circuit_data.model.roles
+        if self.diagnostics.enabled:
+            stale = {key for key, point in frame.items() if point.invalid_reason == "stale"}
+            if self.session.connected and not self.session.measurements_fresh:
+                stale.add("simulation frame")
+            self.diagnostics.increment("stale", len(stale - getattr(self, "_diagnostic_stale", set())))
+            self._diagnostic_stale = stale
         if test is not None:
             test.sample(roles, frame, now)
-            self.update_automatic(roles, self.circuit_data.model.cycle, now, test=True)
+            self.diagnostics.measure("control", self.update_automatic, roles, self.circuit_data.model.cycle, now, test=True)
             self.test_dialog.update_snapshot(self.circuit_data.model.actual)
             self.trend.capture_live(frame, roles, self.monitor_frame, now)
             return
@@ -1262,8 +1267,8 @@ class MainWindow(QMainWindow):
         ) if configured and self.run_modes.mode == RunMode.HARDWARE else ()
         if self.run_modes.mode == RunMode.SIMULATION:
             self.session.safety.mapped_inputs = roles
-            self.update_automatic(roles, self.current_calculation(), now)
-            self.session.dispatch_commands()
+            self.diagnostics.measure("control", self.update_automatic, roles, self.current_calculation(), now)
+            self.diagnostics.measure("dispatch", self.session.dispatch_commands)
         self.secondary_trend.poll_history()
         self.trend.poll_history()
         self.trend.capture_live(frame, roles, self.monitor_frame, now)
@@ -1273,6 +1278,15 @@ class MainWindow(QMainWindow):
                 stability=stability if self.stability.settings.key else None, cycle=self.current_calculation())
         except OSError as exc:
             self.report_recording_failure(exc)
+
+    def update_measurement_display(self):
+        if self.circuit_data.diagram is None:
+            return
+        display = (self.circuit_data.frame, self.circuit_data.formulas, self.circuit_data.points,
+                   self.current_calculation(), tuple(self.home.precision.items()), self.circuit_data.generation)
+        if display != getattr(self, "_measurement_display", None):
+            self._measurement_display = display
+            self.home.update_circuit_metrics(*display[:4], self.circuit_readings)
 
     def show_stability(self, result):
         tr = self.tr_key
@@ -1345,9 +1359,9 @@ class MainWindow(QMainWindow):
                          "record_stop": self.recorder.state != "idle"},
             )
             if self.trend.isVisible():
-                self.trend.draw()
+                self.diagnostics.measure("trend", self.trend.draw)
             if self.secondary_trend.isVisible():
-                self.secondary_trend.draw()
+                self.diagnostics.measure("trend", self.secondary_trend.draw)
             summary = self.control_status
             mode = self.tr_key(self.control_modes.currentData()) if not hardware else self.tr_key("hardware_monitor_only")
             phase = self.tr_key(str(summary.get("state", "Standby")))
@@ -1493,6 +1507,7 @@ class MainWindow(QMainWindow):
         self.timer.stop()
         self.render_timer.stop()
         self.clock_timer.stop()
+        self.diagnostic_panel.close_sampling()
         self.circuit_watch.stop()
         self.startup_checks.close()
         self.circuit_logger.cancel()

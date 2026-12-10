@@ -87,7 +87,7 @@ class StorageSettings(QFrame):
 
 class SettingsHub(QWidget):
     def __init__(self, tr, language, storage, properties, open_connections, open_circuits, checks,
-                 open_analysis) -> None:
+                 open_analysis, system_diagnostics=None) -> None:
         super().__init__()
         self.tr, self.checks = tr, checks
         self.storage = storage
@@ -130,7 +130,10 @@ class SettingsHub(QWidget):
         description.setWordWrap(True)
         diagnostics = self._action(description, "startup_rescan", checks.start)
         diagnostics.layout().addWidget(self.table, 1)
-        self._group("settings_status", (("startup_checks", diagnostics),))
+        status_pages = [("startup_checks", diagnostics)]
+        if system_diagnostics is not None:
+            status_pages.append(("system_diagnostics", system_diagnostics))
+        self._group("settings_status", status_pages)
         self.menu.currentItemChanged.connect(self._open)
         self.show_section("settings_general")
         checks.changed.connect(self.show_checks)

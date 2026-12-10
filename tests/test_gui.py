@@ -702,3 +702,29 @@ def test_samples_do_not_redraw_unchanged_ui_and_details_are_lazy(tmp_path, monke
     finally:
         window.close()
         app.processEvents()
+
+
+def test_system_diagnostics_are_opt_in_and_stop_with_window(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(ConfigManager.defaults(), SimulationSession(MockClient(SimulationConfig.load())),
+                        tmp_path / "refprop.json")
+    try:
+        window.show()
+        window.nav.setCurrentRow(window.pages["settings"])
+        window.settings_hub.show_section("system_diagnostics")
+        app.processEvents()
+        panel = window.diagnostic_panel
+        assert not panel.heartbeat.isActive()
+        assert not window.diagnostics.snapshot()[0]
+        panel.enable.setChecked(True)
+        window.refresh()
+        panel.update_report()
+        assert panel.heartbeat.isActive()
+        assert "RSS" in panel.output.text()
+        assert window.diagnostics.snapshot()[1]["sample"] == 1
+        panel.enable.setChecked(False)
+        assert not panel.heartbeat.isActive()
+        assert not window.diagnostics.snapshot()[0]
+    finally:
+        window.close()
+        app.processEvents()

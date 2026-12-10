@@ -19,8 +19,9 @@ logger = logging.getLogger(__name__)
 
 class Recorder:
     def __init__(self, root: Path, clock: Callable[[], float] = monotonic,
-                 utcnow: Callable[[], datetime] | None = None) -> None:
+                 utcnow: Callable[[], datetime] | None = None, *, diagnostics=None) -> None:
         self.root = root
+        self.diagnostics = diagnostics
         self.clock = clock
         self.utcnow = utcnow if utcnow is not None else (lambda: datetime.now(UTC))
         self.files: ExperimentFiles | None = None
@@ -76,7 +77,8 @@ class Recorder:
             "simulation_settings": asdict(session.config),
             "calculation_settings": calculation_settings,
             **({"monitor_channels": monitor_channels} if monitor_channels is not None else {}),
-        }, origin=origin or ("HARDWARE" if monitor_channels is not None else "SIMULATION"), monitor=monitor_channels is not None)
+        }, origin=origin or ("HARDWARE" if monitor_channels is not None else "SIMULATION"), monitor=monitor_channels is not None,
+           diagnostics=self.diagnostics)
         self.monitor_channels = dict(monitor_channels) if monitor_channels is not None else None
         self.mark = self.clock()
         self.window_start = self.utcnow()

@@ -658,5 +658,22 @@
   "measurement_auto_width": "恢复自动列宽",
   "measurement_default_order": "恢复默认顺序",
   "monitor_valid_marker": "✓",
-  "monitor_invalid_marker": "异常"
+  "monitor_invalid_marker": "异常",
+  "system_diagnostics": "系统诊断",
+  "diagnostics_enable": "启用性能采样",
+  "diagnostics_render_rate": "界面刷新频率",
+  "diagnostics_queue": "待写批次",
+  "diagnostics_overruns": "控制周期超期",
+  "diagnostics_columns": "平均值 / P95 / 最大值 (ms)",
+  "diagnostics_sample": "采样循环",
+  "diagnostics_sample_period": "实际采样间隔",
+  "diagnostics_render": "界面渲染",
+  "diagnostics_event_delay": "事件循环延迟",
+  "diagnostics_acquisition": "采集与会话处理",
+  "diagnostics_protection": "保护判断",
+  "diagnostics_control": "自动控制",
+  "diagnostics_dispatch": "命令派发",
+  "diagnostics_trend": "趋势绘制",
+  "diagnostics_refprop": "物性计算",
+  "diagnostics_csv": "CSV 批量写入"
 }

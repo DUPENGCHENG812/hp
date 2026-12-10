@@ -16,8 +16,9 @@ logger = logging.getLogger(__name__)
 
 
 class PropertyService:
-    def __init__(self, config: PropertyConfig, factory=RefpropBackend):
+    def __init__(self, config: PropertyConfig, factory=RefpropBackend, *, diagnostics=None):
         self.factory = factory
+        self.diagnostics = diagnostics
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="refprop")
         self.cancel = Event()
         self.backend = None
@@ -173,8 +174,12 @@ class PropertyService:
             self.pending = ("diagram", self.executor.submit(self._plot))
         elif now - self.last >= self.config.period_s:
             self.last = now
-            self.pending = ("cycle", self.executor.submit(self._analyze_all, dict(readings), running,
-                                                          self.config.approach, circuit))
+            args = (dict(readings), running, self.config.approach, circuit)
+            if self.diagnostics is not None and self.diagnostics.enabled:
+                future = self.executor.submit(self.diagnostics.measure, "refprop", self._analyze_all, *args)
+            else:
+                future = self.executor.submit(self._analyze_all, *args)
+            self.pending = ("cycle", future)
 
     def close(self):
         self.cancel.set()

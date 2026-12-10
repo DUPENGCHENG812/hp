@@ -658,5 +658,22 @@
   "measurement_auto_width": "Reset to automatic widths",
   "measurement_default_order": "Default order",
   "monitor_valid_marker": "✓",
-  "monitor_invalid_marker": "Fault"
+  "monitor_invalid_marker": "Fault",
+  "system_diagnostics": "System diagnostics",
+  "diagnostics_enable": "Enable performance sampling",
+  "diagnostics_render_rate": "GUI refresh rate",
+  "diagnostics_queue": "queued batches",
+  "diagnostics_overruns": "Control period overruns",
+  "diagnostics_columns": "Mean / P95 / max (ms)",
+  "diagnostics_sample": "Sample cycle",
+  "diagnostics_sample_period": "Actual sample interval",
+  "diagnostics_render": "GUI render",
+  "diagnostics_event_delay": "Event loop delay",
+  "diagnostics_acquisition": "Acquisition and session tick",
+  "diagnostics_protection": "Protection rules",
+  "diagnostics_control": "Automatic control",
+  "diagnostics_dispatch": "Command dispatch",
+  "diagnostics_trend": "Trend draw",
+  "diagnostics_refprop": "Property worker",
+  "diagnostics_csv": "CSV batch"
 }
