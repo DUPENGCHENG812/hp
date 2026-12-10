@@ -1,12 +1,12 @@
 import os
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 import json
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication, QDoubleSpinBox, QInputDialog, QLabel, QMessageBox, QPushButton
+from PySide6.QtWidgets import QApplication, QInputDialog, QLabel, QMessageBox
 
 from hp_atp.communication.mock_client import MockClient
 from hp_atp.communication.profiles import BoardProfile
@@ -338,7 +338,7 @@ def test_protection_mode_isolates_inputs_commands_and_recording(tmp_path, monkey
     from hp_atp.models.circuit_analysis import CircuitAnalysis, MonitorLimit
     from hp_atp.storage.circuit_layout import CircuitLayout, CircuitLibrary, CircuitNode, SavedCircuit, SensorBinding
 
-    app = QApplication.instance() or QApplication([])
+    _app = QApplication.instance() or QApplication([])
     session = SimulationSession(MockClient(SimulationConfig.load()))
     window = MainWindow(ConfigManager.defaults(), session, tmp_path / "refprop.json")
     try:
@@ -532,7 +532,7 @@ def test_link_loss_stops_an_active_recording(tmp_path):
 def test_home_splitter_region_controls_and_fan_airflow(tmp_path):
     from hp_atp.acquisition.airflow import airflow_formula
 
-    app = QApplication.instance() or QApplication([])
+    _app = QApplication.instance() or QApplication([])
     session = SimulationSession(MockClient(SimulationConfig.load()))
     window = MainWindow(ConfigManager.defaults(), session, tmp_path / "refprop.json")
     try:
