@@ -6,6 +6,7 @@ from hp_atp.models.circuit_analysis import Formula
 
 FANS = ("sa_fan", "ea_fan")
 AIRFLOW_CHANNELS = {fan: f"{fan}_airflow" for fan in FANS}
+RETIRED_AIRFLOW_CHANNELS = frozenset({"airflow", "sa_airflow", "ea_airflow"})
 OUTPUT_UNIT = "m³/h"
 SI_UNIT = "m³/s"
 

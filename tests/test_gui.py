@@ -294,7 +294,7 @@ def test_circuit_measurements_follow_real_bindings_and_show_row_details(tmp_path
         home = window.home
         assert home.row_ids[-4:] == ["measurement:gauge", "measurement:return", "formula:ratio", "metric:ratio"]
         gauge, returning, formula, metric = (home.row_ids.index(key) for key in home.row_ids[-4:])
-        assert window.channel_overview.model() is home.measurement_summary.model()
+        assert window.channel_overview.model() is home.summary_model
         window.refresh()
         assert home.table.source.item(gauge, 4).text() == "—"
         assert home.table.source.item(gauge, 4).text() == "—"
@@ -596,6 +596,83 @@ def test_monitor_splitters_fit_viewport_and_persist(tmp_path, width, height):
         home.workspace_scroll.setSizes(start)
         home.restore_splitters()
         assert home.workspace_scroll.sizes() == expected
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_measurement_columns_settings_and_detail_mapping(tmp_path):
+    from PySide6.QtCore import QSettings
+
+    from hp_atp.gui.measurement_layout import MeasurementLayout
+
+    app = QApplication.instance() or QApplication([])
+    session = SimulationSession(MockClient(SimulationConfig.load()))
+    window = MainWindow(ConfigManager.defaults(), session, tmp_path / "refprop.json")
+    try:
+        window.show()
+        window.resize(1366, 768)
+        window.refresh()
+        table = window.home.measurement_layout
+        table.set_mode("double")
+        table.set_density("standard")
+        table.set_combined(True)
+        table.set_column_visible(3, False)
+        table.views[0].setColumnWidth(0, 155)
+        table.refresh()
+        assert table.pane_count == 2
+        assert table.views[0].isColumnHidden(2) and table.views[1].isColumnHidden(3)
+        assert table.views[1].columnWidth(0) == 155
+        source = window.home.summary_model
+        for ordering in (0, 1):
+            table.sort(ordering)
+            ordered = [window.home.measurement_source_row(source.index(row, 0)) for row in range(source.rowCount())]
+            divided = [window.home.measurement_source_row(view.model().index(row, 0)) for view in table.views[:2]
+                       for row in range(view.model().rowCount())]
+            assert divided == ordered
+        second = table.views[1]
+        index = second.model().index(0, 0)
+        second.doubleClicked.emit(index)
+        assert window.home.details_row == window.home.row_ids[window.home.measurement_source_row(index)]
+        window.home.measurement_details.reject()
+        settings = QSettings(window.home.preferences.fileName(), QSettings.Format.IniFormat)
+        restored = MeasurementLayout(window.tr_key, source, settings)
+        assert restored.mode == "double" and restored.density == "standard" and restored.combined
+        assert restored.widths[0] == 155 and restored.hidden == {3}
+        restored.close()
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_indicator_editor_supports_unlimited_ordered_entries(tmp_path):
+    from hp_atp.gui.monitor_indicators import IndicatorDialog
+
+    app = QApplication.instance() or QApplication([])
+    session = SimulationSession(MockClient(SimulationConfig.load()))
+    window = MainWindow(ConfigManager.defaults(), session, tmp_path / "refprop.json")
+    try:
+        window.show()
+        window.refresh()
+        home = window.home
+        editor = IndicatorDialog(window.tr_key, home.indicators, home.indicator_names, home.indicator_units, home)
+        for row in range(15):
+            editor.quantity.setCurrentIndex(row)
+            expected = editor.quantity.currentData()
+            editor.add_current()
+            assert editor.indicators()[-1][0] == expected
+        assert len(editor.indicators()) == 21
+        last = editor.indicators()[-1]
+        previous = editor.indicators()[-2]
+        editor.move_current(-1)
+        assert editor.indicators()[-2:] == (last, previous)
+        editor.remove_current()
+        home.indicators = editor.indicators()
+        home.build_indicators()
+        app.processEvents()
+        assert len(home.indicator_cells) == 20
+        assert home.indicator_strip.horizontalScrollBar().maximum() > 0
+        assert home.indicator_cells[0][0].text() == window.tr_key("high")
     finally:
         window.close()
         app.processEvents()

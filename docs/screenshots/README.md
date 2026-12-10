@@ -1,5 +1,18 @@
 # ThermoLab GUI acceptance screenshots
 
+## Dashboard information density
+
+The dashboard density update is based on `09e69df`. Both captures show the running virtual device in manual mode, with ten content-width indicators and synthetic fan calibrations. The measurement layout is adaptive, with one pane at 1366×768 and two panes at 1920×1080.
+
+| File | Screen | Scaling / logical DPI | Run mode |
+|---|---:|---:|---|
+| [density-home-1366x768.png](density-home-1366x768.png) | 1366×768 | 100% / 96 | Simulation, manual |
+| [density-home-1920x1080.png](density-home-1920x1080.png) | 1920×1080 | 100% / 96 | Simulation, manual |
+
+Captures are from the running Qt application on Linux virtual screens with a temporary profile, using synthetic values. Both resolutions were also exercised at 125% and 150% scaling.
+
+## Fan airflow and multi-axis trend
+
 Version: fan airflow and multi-axis trend update, based on `cdce4e2`. The captures are checked in with the source used to produce them.
 
 The application ran in Japanese on Qt virtual screens under Linux, using a fresh temporary setup and the built-in simulated device. The calibrations and measurements pictured are synthetic acceptance fixtures. No equipment, site configurations, credentials, internal addresses or experiment records were used.

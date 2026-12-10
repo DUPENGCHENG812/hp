@@ -51,12 +51,11 @@ class HeatPump:
             "power": speed * (18 + speed * 0.15) + fans * 0.03,
             "ambient": ambient, "air_in": ambient,
             "air_out": ambient + speed * 0.33,
-            "airflow": fans * 0.0001,
         }
 
     def sample(self) -> dict[str, float]:
         return {
             key: value + self.random.gauss(0, 4500 if key in {"high", "low"} else 0.06)
-            if key not in {"flow", "power", "airflow"} else value * self.random.uniform(0.99, 1.01)
+            if key not in {"flow", "power"} else value * self.random.uniform(0.99, 1.01)
             for key, value in self.values.items()
         }

@@ -20,8 +20,17 @@ class ChannelSummaryModel(QSortFilterProxyModel):
         super().__init__(parent)
         self.headers = tuple(tr(key) for key in ("channel", "measurement_value", "unit", "measurement_change", "status"))
         self.query = self.group = ""
+        self.combined = False
         self.setSortRole(SORT_VALUE)
         self.setDynamicSortFilter(False)
+
+    def combine_units(self, value):
+        if self.combined == value:
+            return
+        self.combined = value
+        if self.rowCount():
+            self.dataChanged.emit(self.index(0, 1), self.index(self.rowCount() - 1, 1),
+                                  [Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ToolTipRole])
 
     def set_filters(self, query, group):
         if hasattr(self, "endFilterChange"):
@@ -58,7 +67,14 @@ class ChannelSummaryModel(QSortFilterProxyModel):
         if index.column() in (1, 2):
             source = self.sourceModel()
             row = self.mapToSource(index).row()
-            return source.index(row, 4 if index.column() == 1 else 5).data(role)
+            value = source.index(row, 4 if index.column() == 1 else 5)
+            if index.column() == 1 and self.combined and role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ToolTipRole):
+                number, unit = value.data(), source.index(row, 5).data()
+                display = f"{number} {unit}" if number and number != "—" and unit and unit != "1" else number
+                if role == Qt.ItemDataRole.ToolTipRole:
+                    return "\n".join(filter(None, (display, value.data(role))))
+                return display
+            return value.data(role)
         return super().data(index, role)
 
     def lessThan(self, left, right):
@@ -129,7 +145,7 @@ class ChannelTable(QTableView):
             self.source.appendRow(items)
 
     def update_reading(self, row: int, raw: str, current: str, unit: str, status: str, tone: str,
-                       rate: float | None = None) -> None:
+                       rate: float | None = None, *, detail_status: str | None = None) -> None:
         for column, value in enumerate((raw, current, unit, status), 3):
             item = self.source.item(row, column)
             if item.text() != value:
@@ -141,13 +157,18 @@ class ChannelTable(QTableView):
         if self.source.item(row, 5).data(CHANGE_RATE) != rate:
             self.source.item(row, 5).setData(rate, CHANGE_RATE)
         indicator = self.source.item(row, 6)
-        color = QColor(theme.TONES[tone][0])
+        ink, bg = theme.TONES[tone]
+        color = QColor(ink)
+        background = QColor(bg) if tone in ("danger", "warning") else QColor(Qt.GlobalColor.transparent)
+        if indicator.background().color() != background:
+            indicator.setBackground(background)
         if indicator.foreground().color() != color:
             indicator.setForeground(color)
         for column in (4, 6):
             item = self.source.item(row, column)
-            if item.toolTip() != status:
-                item.setToolTip(status)
+            tooltip = detail_status if detail_status is not None else status
+            if item.toolTip() != tooltip:
+                item.setToolTip(tooltip)
         raw_item = self.source.item(row, 3)
         if raw_item.toolTip() != raw:
             raw_item.setToolTip(raw)

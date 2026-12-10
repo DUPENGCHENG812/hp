@@ -2,7 +2,7 @@
 
 from math import isfinite
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (
     QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QHeaderView,
     QGroupBox, QLabel, QLineEdit, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
@@ -31,21 +31,18 @@ class ActuatorTable(QTableWidget):
         self.tr, self.specs, self.order, self.submit = tr, specs, order, submit
         self.inputs, self.buttons, self.notes = {}, {}, {}
         self.dirty = set()
-        self.setObjectName("monitorTable")
+        self.setObjectName("actuatorTable")
         self.setHorizontalHeaderLabels([tr(key) for key in (
             "device", "setpoint", "command", "feedback", "airflow_column", "connection", "apply",
         )])
         configure_table(self)
-        self.verticalHeader().setDefaultSectionSize(25)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.verticalHeader().setDefaultSectionSize(max(21, self.fontMetrics().height() + 4))
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setMinimumHeight(129)
-        self.setMaximumHeight(145)
+        self.horizontalScrollBar().rangeChanged.connect(lambda *_: self.fit_height())
         header = self.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        for column, size in enumerate((65, 51, 52, 76, 65, 54), 1):
-            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Interactive)
-            self.setColumnWidth(column, size)
+        header.setFixedHeight(max(20, header.fontMetrics().height() + 4))
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
         for row, key in enumerate(order):
             spec = specs.get(key)
             label = {"eev": "EV", "sa_fan": "SA", "ea_fan": "EA"}.get(key, tr(key))
@@ -70,10 +67,36 @@ class ActuatorTable(QTableWidget):
             button.setObjectName("actuatorApply")
             button.clicked.connect(lambda _, actuator=key: self.send(actuator))
             self.buttons[key] = button
+        self.resize_columns(False)
 
     def resize_columns(self, compact):
-        for column, size in enumerate((53, 41, 42, 63, 48, 39) if compact else (65, 51, 52, 76, 65, 54), 1):
-            self.setColumnWidth(column, size)
+        metrics = self.fontMetrics()
+        header_metrics = self.horizontalHeader().fontMetrics()
+        labels = [self.item(row, 0).text() for row in range(self.rowCount())]
+        preferred = (max((metrics.horizontalAdvance(label) for label in labels), default=0) + 8,
+                     51, 39, 40, 58, 46, 40) if compact else (
+                     max((metrics.horizontalAdvance(label) for label in labels), default=0) + 12,
+                     57, 47, 47, 64, 53, 48)
+        for column, width in enumerate(preferred):
+            title = self.horizontalHeaderItem(column).text()
+            self.setColumnWidth(column, max(width, header_metrics.horizontalAdvance(title) + 7))
+        self.setMaximumWidth(self.horizontalHeader().length() + self.frameWidth() * 2 + 2)
+        self.fit_height()
+
+    def fit_height(self):
+        visible = self.horizontalScrollBar().maximum() > 0
+        scrollbar = self.horizontalScrollBar().sizeHint().height() if visible else 0
+        height = self.horizontalHeader().height() + self.verticalHeader().length() + self.frameWidth() * 2
+        if self.minimumHeight() != height + scrollbar:
+            self.setFixedHeight(height + scrollbar)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.rowCount():
+            self.fit_height()
+
+    def sizeHint(self):
+        return QSize(self.maximumWidth(), self.height())
 
     def send(self, key):
         if self.buttons[key].isEnabled():
@@ -125,7 +148,7 @@ class ActuatorTable(QTableWidget):
             self.item(row, 5).setToolTip("\n".join(filter(None, (self.tr(source), description, self.notes.get(key)))))
             value = airflow.get(key)
             cell = self.item(row, 4)
-            cell.setText(f"{value:.1f}" if value is not None else "—")
+            cell.setText((f"{value:.1f}" if abs(value) < 100_000 else f"{value:.3g}") if value is not None else "—")
             cell.setToolTip(f"{value:.6g} {OUTPUT_UNIT}" if value is not None else "—")
             self.item(row, 0).setToolTip(self.tr(key) + (f" · {spec.unit}" if spec and spec.unit else ""))
 

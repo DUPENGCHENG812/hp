@@ -5,7 +5,7 @@ import json
 from math import isfinite
 from types import SimpleNamespace
 
-from hp_atp.acquisition.airflow import AIRFLOW_CHANNELS, OUTPUT_UNIT, SI_UNIT
+from hp_atp.acquisition.airflow import AIRFLOW_CHANNELS, OUTPUT_UNIT, RETIRED_AIRFLOW_CHANNELS, SI_UNIT
 from hp_atp.core.config_manager import ConfigError, write_json
 from hp_atp.core.control_inputs import CONTROL_UNITS, DEFAULT_CONTROL_INPUTS
 from hp_atp.models.circuit_analysis import CircuitAnalysis, SENSOR_UNITS
@@ -65,7 +65,8 @@ class MeasurementRegistry:
         items = {item.id: item for item in self.defaults}
         for diagram in legacy:
             for node in diagram.layout.nodes:
-                if node.sensor is None or node.sensor.measurement_id:
+                if (node.sensor is None or node.sensor.measurement_id
+                        or node.id in RETIRED_AIRFLOW_CHANNELS or node.sensor.display_channel in RETIRED_AIRFLOW_CHANNELS):
                     continue
                 if node.id in items and (items[node.id].binding.source or not node.sensor.source):
                     continue
@@ -94,7 +95,9 @@ class MeasurementRegistry:
             if type(version) is not int or version not in (1, 2):
                 raise ConfigError("circuit_version")
             items = tuple(MeasurementItem(**{**row, "binding": SensorBinding(**row["binding"])})
-                          for row in document["items"])
+                          for row in document["items"]
+                          if row["id"] not in RETIRED_AIRFLOW_CHANNELS
+                          and row["binding"].get("display_channel") not in RETIRED_AIRFLOW_CHANNELS)
             analysis = CircuitAnalysis.from_dict(document["analysis"])
             if len({item.id for item in items}) != len(items):
                 raise ConfigError("circuit_invalid")
@@ -167,6 +170,8 @@ class MeasurementRegistry:
                 or not 0.1 <= item.period <= 3600):
             raise ConfigError("circuit_invalid")
         binding = item.binding
+        if item.id in RETIRED_AIRFLOW_CHANNELS:
+            raise ConfigError("airflow_derived_only")
         if item.id in AIRFLOW_CHANNELS.values() and (
             item.unit != SI_UNIT or binding.source or binding.display_channel != item.id
         ):

@@ -142,12 +142,17 @@ def stylesheet(language: str) -> str:
         }}
         QHeaderView::section {{
             background: {ALTERNATE}; color: {MUTED}; border: 0; border-bottom: 1px solid {BORDER};
-            padding: 6px 8px; font-size: 12px; font-weight: 600;
+            padding: 4px 6px; font-size: 12px; font-weight: 600;
         }}
-        QTableView::item {{ padding-left: 6px; padding-right: 6px; }}
-        QTableView#monitorTable {{ border-radius: 2px; }}
-        QTableView#monitorTable QHeaderView::section {{ padding: 3px 3px; }}
-        QTableView#monitorTable::item {{ padding: 0 3px; }}
+        QTableView::item {{ padding: 0 4px; }}
+        QTableView#measurementTable, QTableView#actuatorTable {{
+            border: 1px solid {BORDER}; border-radius: 0;
+        }}
+        QTableView#measurementTable QHeaderView::section, QTableView#actuatorTable QHeaderView::section {{
+            padding: 2px 2px;
+        }}
+        QTableView#measurementTable::item, QTableView#actuatorTable::item {{ padding: 0 2px; }}
+        QTableView#measurementTable[standardDensity="true"]::item {{ padding: 0 5px; }}
         QWidget#monitorWorkspace QPushButton[monitorControl="true"], QPushButton#monitorButton, QPushButton#monitorConnections {{
             min-height: 18px; padding: 2px 6px;
         }}
@@ -158,7 +163,10 @@ def stylesheet(language: str) -> str:
             min-height: 16px; padding: 0 3px; border-radius: 2px;
         }}
         QDoubleSpinBox#actuatorInput {{ padding-right: 13px; }}
-        QFrame#monitorIndicator {{ background: {SURFACE}; border-bottom: 2px solid {BORDER}; }}
+        QFrame#monitorIndicator {{ background: {SURFACE}; border-bottom: 1px solid {BORDER}; }}
+        QScrollArea#indicatorStrip {{ border: 0; background: {BACKGROUND}; }}
+        QScrollArea#indicatorStrip QScrollBar:horizontal {{ height: 6px; }}
+        QLabel#indicatorUnit {{ color: {MUTED}; font-size: 11px; }}
         QLabel#indicatorName {{ color: {MUTED}; font-size: 11px; }}
         QLabel#indicatorValue {{ color: {TEXT}; font-size: 16px; font-weight: 700; }}
         QLabel#trendTitle {{ color: {TEXT}; font-weight: 700; padding-left: 4px; }}

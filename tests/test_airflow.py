@@ -73,3 +73,23 @@ def test_default_simulation_record_keeps_calculated_fan_airflow(tmp_path):
     data = read_history(folder / "measurements.csv", {"measurement:sa_fan_airflow", "measurement:ea_fan_airflow"})
     assert list(data.series["measurement:sa_fan_airflow"]) == [(stamp.timestamp(), .2)]
     assert "measurement:ea_fan_airflow" not in data.series
+
+
+def test_old_independent_airflow_definitions_do_not_return_as_live_channels(tmp_path):
+    import json
+
+    from hp_atp.acquisition.airflow import RETIRED_AIRFLOW_CHANNELS
+    from hp_atp.acquisition.registry import MeasurementRegistry
+    from hp_atp.simulation.config import load_channels
+
+    path = tmp_path / "measurements.json"
+    registry = MeasurementRegistry(path, load_channels(), str)
+    registry.load()
+    doc = json.loads(path.read_text())
+    for key in RETIRED_AIRFLOW_CHANNELS:
+        doc["items"].append({"id": key, "name": key, "unit": "m³/s", "binding": {"display_channel": key}})
+    path.write_text(json.dumps(doc))
+    registry.load()
+    assert set(item.id for item in registry.items).isdisjoint(RETIRED_AIRFLOW_CHANNELS)
+    assert {"sa_fan_airflow", "ea_fan_airflow"}.issubset(item.id for item in registry.items)
+    assert "sa_airflow" in path.read_text()
