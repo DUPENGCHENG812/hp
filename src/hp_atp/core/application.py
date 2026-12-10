@@ -119,7 +119,10 @@ def main() -> int:
         window.show()
         if args.smoke_test:
             def finish_smoke_test():
-                if not window.isVisible() or not window.close():
+                if not window.isVisible() or not window.engine.snapshot["sequence"]:
+                    window.close()
+                    app.exit(1)
+                elif not window.close():
                     app.exit(1)
 
             QTimer.singleShot(200, finish_smoke_test)

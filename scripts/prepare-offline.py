@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SOURCE_FILES = {
     "src": {".py", ".json", ".png"},
     "scripts": {".bat", ".ps1", ".py"},
-    "packaging": {".iss"},
+    "packaging": {".iss", ".lock"},
     "tests": {".py"},
     "docs": {".md", ".png"},
 }
@@ -45,11 +45,18 @@ def prepare(output):
         wheelhouse = staging / "wheels"
         wheelhouse.mkdir()
         pins = staging / "requirements.txt"
+        lock = ROOT / "packaging/windows-py312.lock"
         pins.write_text("\n".join(requirements()) + "\n", encoding="utf-8")
         subprocess.run([
             sys.executable, "-m", "pip", "--disable-pip-version-check", "download",
             "--only-binary=:all:", "--dest", str(wheelhouse), "--requirement", str(pins),
+            "--requirement", str(lock),
         ], cwd=ROOT, check=True)
+        pinned = {tuple(line.lower().replace("-", "_").split("==", 1))
+                  for line in lock.read_text(encoding="utf-8").splitlines() if "==" in line}
+        actual = {tuple(path.name.lower().split("-", 2)[:2]) for path in wheelhouse.glob("*.whl")}
+        if pinned != actual:
+            raise OSError(f"Windows dependency lock drift: {sorted(pinned ^ actual)}")
         archive = staging / output.name
         with ZipFile(archive, "w", compression=ZIP_DEFLATED) as package:
             for path in source_files():

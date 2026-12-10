@@ -9,7 +9,7 @@ on:
       - 'scripts/**'
       - 'packaging/**'
       - 'pyproject.toml'
-      - 'src/hp_atp/core/application.py'
+      - 'src/**'
       - 'tests/**'
     tags: ['v*']
 
