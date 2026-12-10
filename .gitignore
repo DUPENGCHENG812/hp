@@ -29,6 +29,7 @@ htmlcov/
 /settings.json
 /connections.json
 /measurements.json
+/stability.json
 
 # Site-specific material and recordings
 runtime/

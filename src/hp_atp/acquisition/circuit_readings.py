@@ -7,11 +7,15 @@ from datetime import datetime, timedelta
 from math import isfinite
 from operator import itemgetter
 
+from hp_atp.core.control_inputs import SIMULATION_CHANNELS, mapped_samples
 from hp_atp.models.circuit_analysis import SENSOR_UNITS, formula_variable, sensor_variable
 from hp_atp.models.measurement import DataSource, Measurement, RunOrigin
 from hp_atp.thermodynamics.properties import PropertyError
 
+GAUGE_SCALES = {"Pa(g)": 1, "kPa(g)": 1e3, "MPa(g)": 1e6}
+
 UNITS = {
+    "Pa(a)": ("Pa", 1, 0), "kPa(a)": ("Pa", 1000, 0),
     "Pa": ("Pa", 1, 0), "kPa": ("Pa", 1000, 0), "MPa": ("Pa", 1e6, 0), "MPa(a)": ("Pa", 1e6, 0),
     "K": ("K", 1, 0), "°C": ("K", 1, 273.15), "degC": ("K", 1, 273.15),
     "kg/s": ("kg/s", 1, 0), "kg/h": ("kg/s", 1 / 3600, 0), "kg/min": ("kg/s", 1 / 60, 0),
@@ -31,6 +35,16 @@ class CircuitReadings:
 
     def set_device_value(self, source, board_id, address, value, unit, stamp, lifetime) -> None:
         key = source, board_id, address
+        if (source not in ("logger", "board", "meter") or not address
+                or not isinstance(stamp, datetime) or stamp.utcoffset() != timedelta(0)
+                or type(value) not in (float, int) or not isfinite(value) or not isfinite(lifetime)
+                or not 0 < lifetime <= 86400):
+            self.clear_device_value(source, board_id, address, "sensor")
+            return
+        previous = self.device_samples.get(key)
+        if previous and stamp < previous[2]:
+            self.clear_device_value(source, board_id, address, "stale")
+            return
         self.device_errors.pop(key, None)
         self.device_samples[key] = (value, unit, stamp, stamp + timedelta(seconds=lifetime))
 
@@ -60,7 +74,7 @@ class CircuitReadings:
     def raw_sample(self, node, now):
         binding = node.sensor
         sample = self.device_samples.get((binding.source, binding.board_id, binding.input_channel))
-        return sample if sample is not None and now <= sample[3] else None
+        return sample if sample is not None and sample[2] <= now <= sample[3] else None
 
     @staticmethod
     def by_role(diagram, frame):
@@ -81,6 +95,11 @@ class CircuitReadings:
                 selected[role] = canonical
             elif len(candidates) == 1:
                 selected[role] = frame[candidates[0].id]
+        mapping = getattr(diagram, "control_inputs", None)
+        if mapping is not None:
+            for role in mapping:
+                selected.pop(role, None)
+            selected.update(mapped_samples(mapping, frame))
         return selected
 
     def with_test_inputs(self, diagram, actual, overrides):
@@ -114,8 +133,9 @@ class CircuitReadings:
                 continue
             expected = self.sensor_unit(node)
             if simulation_active:
-                reading = simulated.get(binding.display_channel)
-                if reading is not None and reading.unit_si == expected:
+                reading = simulated.get(SIMULATION_CHANNELS.get(binding.display_channel, binding.display_channel))
+                if (reading is not None and reading.unit_si == expected and reading.origin == origin
+                        and reading.source == DataSource.SIMULATED):
                     frame[node.id] = Measurement(node.id, reading.timestamp, reading.value_si, reading.unit_si,
                                                  origin, reading.source, reading.invalid_reason)
                 continue

@@ -34,6 +34,7 @@ class TrendChart(pg.GraphicsLayoutWidget):
         self.guides = ()
         self.position = None
         self.has_data = False
+        self.stability_regions = ()
         self.scene().sigMouseMoved.connect(self.move_cursor)
 
     def sizeHint(self) -> QSize:
@@ -46,6 +47,14 @@ class TrendChart(pg.GraphicsLayoutWidget):
             self.plot.getAxis("bottom").setTextPen(pg.mkPen(theme.MUTED))
             self.plot.showGrid(x=True, y=True, alpha=0.35)
             self.plot.addLegend(labelTextColor=theme.TEXT, offset=(8, 8), labelTextSize="9pt")
+            self.stability_regions = tuple(
+                pg.LinearRegionItem(brush=pg.mkBrush(*color), pen=pg.mkPen(None), movable=False)
+                for color in ((22, 99, 200, 20), (0, 140, 70, 42))
+            )
+            for region in self.stability_regions:
+                region.setZValue(-5)
+                self.plot.addItem(region, ignoreBounds=True)
+                region.hide()
             self.plot.hideButtons()
             view = self.plot.getViewBox()
             view.setBorder(pg.mkPen(theme.BORDER))
@@ -77,6 +86,13 @@ class TrendChart(pg.GraphicsLayoutWidget):
         self.align_axes()
         return view
 
+    def show_stability_intervals(self, result, end):
+        for region, start in zip(self.stability_regions, (result.valid_since, result.stable_since)):
+            visible = start is not None and end is not None and end >= start
+            if visible:
+                region.setRegion((start, end))
+            region.setVisible(visible)
+
     def align_axes(self) -> None:
         primary = self.plot.getViewBox()
         for _, view in self.axes.values():
@@ -95,6 +111,7 @@ class TrendChart(pg.GraphicsLayoutWidget):
                     self.scene().removeItem(view)
         self.axes.clear()
         self.guides = ()
+        self.stability_regions = ()
         self.plot = None
         self.has_data = False
         self.ci.clear()
@@ -153,7 +170,7 @@ class TrendChart(pg.GraphicsLayoutWidget):
 class TrendPage(QWidget):
     redraw_interval_s = 0.25
 
-    def __init__(self, tr, variables, capacity=7201):
+    def __init__(self, tr, variables, capacity=7201, *, initial=("high", "low"), compact=False):
         super().__init__()
         self.tr, self.variables = tr, variables
         self.buffer = TrendBuffer(capacity)
@@ -170,8 +187,8 @@ class TrendPage(QWidget):
         self.dirty = True
         self.custom_minutes = 15
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(8, 6, 8, 6)
-        layout.setSpacing(5)
+        layout.setContentsMargins(*((3, 2, 3, 2) if compact else (8, 6, 8, 6)))
+        layout.setSpacing(1 if compact else 5)
         bar = QHBoxLayout()
         layout.addLayout(bar)
         self.span = QComboBox()
@@ -187,7 +204,10 @@ class TrendPage(QWidget):
         bar.addWidget(channels)
         axes = QPushButton(tr("trend_y_axes"))
         axes.clicked.connect(self.configure_y_axes)
-        bar.addWidget(axes)
+        if compact:
+            axes.deleteLater()
+        else:
+            bar.addWidget(axes)
         self.pause = QCheckBox(tr("pause"))
         self.pause.toggled.connect(self.pause_changed)
         bar.addWidget(self.pause)
@@ -202,6 +222,8 @@ class TrendPage(QWidget):
         self.scroll.setCheckable(True)
         self.scroll.setChecked(True)
         self.scroll.toggled.connect(self.invalidate)
+        if compact:
+            menu.addAction(tr("trend_y_axes"), self.configure_y_axes)
         for key, callback in (("live", self.live), ("open_history", self.open_history), ("color", self.color)):
             menu.addAction(tr(key), callback)
         self.export_button = menu.addAction(tr("export_png"), self.export)
@@ -221,7 +243,7 @@ class TrendPage(QWidget):
             item.setData(Qt.ItemDataRole.UserRole, key)
             item.setToolTip(label)
             item.setSizeHint(QSize(0, 25))
-            item.setCheckState(Qt.CheckState.Checked if key in {"high", "low"} else Qt.CheckState.Unchecked)
+            item.setCheckState(Qt.CheckState.Checked if key in initial else Qt.CheckState.Unchecked)
             self.list.addItem(item)
         self.list.itemChanged.connect(self.selection_changed)
         channel_layout.addWidget(self.list)
@@ -233,7 +255,7 @@ class TrendPage(QWidget):
         done.rejected.connect(self.channel_picker.reject)
         channel_layout.addWidget(done)
         self.graph = TrendChart(tr("local_time"))
-        self.graph.setMinimumHeight(105)
+        self.graph.setMinimumHeight(55 if compact else 105)
         self.graph.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         layout.addWidget(self.graph, 1)
         self.empty = QLabel(tr("trend_empty"))

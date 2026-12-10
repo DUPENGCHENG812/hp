@@ -57,10 +57,14 @@ def test_timeout_and_disconnect_cancel(run):
     advance(0)
     advance(3)
     assert session.latest["compressor"][1].status == CommandStatus.TIMED_OUT
+    assert session.state == SystemState.FAULT
+    assert session.alarm == "command_timeout"
     session.disconnect()
     assert session.history[-1][1].status == CommandStatus.CANCELLED
     session.connect()
     advance(10)
+    assert session.state == SystemState.FAULT
+    session.reset()
     assert session.state == SystemState.IDLE
     assert not session.dispatched
     assert not any(session.feedback.values())
@@ -213,9 +217,49 @@ def test_adapter_link_loss_does_not_restart_mock_on_reconnect(run):
     session.submit("sa_fan", 500)
     session.client.connected = False
     advance(1)
-    assert session.state == SystemState.DISCONNECTED
+    assert session.state == SystemState.FAULT
+    assert not session.connected
+    assert session.alarm == "communication"
     assert not any(session.feedback.values())
     session.connect()
     advance(10)
+    assert session.state == SystemState.FAULT
+    session.reset()
     assert session.state == SystemState.IDLE
     assert not any(session.feedback.values())
+
+
+def test_protection_supersedes_queued_dispatch_in_same_cycle(run):
+    session, advance = run
+    session.submit("compressor", 55)
+    session.tick(dispatch=False)
+    session.safety.monitor_stop = True
+    session.dispatch_commands()
+    assert session.state == SystemState.FAULT
+    assert session.history[-1][1].status == CommandStatus.CANCELLED
+    assert not session.client.running and not session.client.pending
+
+
+def test_reject_invalid_command_and_bad_feedback(run):
+    session, advance = run
+    for key, value in (("unknown", 2), ("compressor", float("nan")), ("compressor", "60")):
+        with pytest.raises(ValueError, match="out_of_range"):
+            session.submit(key, value)
+    session.client.model.feedback["compressor"] = float("nan")
+    advance(0)
+    assert session.alarm == "feedback"
+    assert not session.client.running
+
+
+def test_control_worker_exception_stops_session(run, monkeypatch):
+    session, advance = run
+
+    def fail():
+        raise RuntimeError("test failure")
+
+    monkeypatch.setattr(session.client, "advance", fail)
+    session.submit("compressor", 65)
+    advance(0.1)
+    assert session.alarm == "control_exception"
+    assert not session.client.running
+    assert not session.queue

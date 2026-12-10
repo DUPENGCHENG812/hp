@@ -93,3 +93,54 @@ def test_hardware_and_test_modes_cannot_authorize_control(tmp_path):
     finally:
         window.close()
         app.processEvents()
+
+
+def test_import_and_editor_reject_duplicate_control_roles_atomically(tmp_path):
+    import json
+
+    registry = MeasurementRegistry(tmp_path / "measurements.json", load_channels(), str)
+    registry.load()
+    bad_map = {**registry.control_inputs, "low": "high"}
+    with pytest.raises(ConfigError, match="role_duplicate"):
+        registry.replace_items(registry.items, bad_map)
+    document = json.loads(registry.path.read_text())
+    document["control_inputs"] = bad_map
+    invalid = tmp_path / "invalid.json"
+    invalid.write_text(json.dumps(document))
+    with pytest.raises(ConfigError, match="role_duplicate"):
+        registry.read(invalid)
+    assert registry.control_inputs["low"] == "low"
+
+
+def test_legacy_conflict_disables_role_and_keeps_formula_ids(tmp_path):
+    from hp_atp.storage.circuit_layout import CircuitLayout, CircuitNode, SavedCircuit
+
+    channels = load_channels()
+    registry = MeasurementRegistry(tmp_path / "measurements.json", channels, str)
+    binding = SensorBinding("high", "logger", input_channel="CH1_1", input_unit="MPa", scale=1e6)
+    layout = CircuitLayout.template()
+    old = (CircuitNode("old-high", "sensor", 10, 10, "A", binding),
+           CircuitNode("duplicate", "sensor", 20, 10, "B", binding))
+    registry.load((SavedCircuit("old", "Old", replace(layout, nodes=(*layout.nodes, *old))),))
+    assert registry.control_inputs["high"] == ""
+    assert all(not item.binding.source for item in registry.items if item.id in {"old-high", "duplicate"})
+    registry.read(registry.path)
+
+
+def test_gauge_pressure_needs_reference_and_missing_role_does_not_fall_back(tmp_path):
+    registry = MeasurementRegistry(tmp_path / "measurements.json", load_channels(), str)
+    high = registry.items[0]
+    gauge = SensorBinding("high", "logger", input_channel="CH1_1", input_unit="MPa(g)", scale=1e6)
+    with pytest.raises(ConfigError, match="gauge_reference"):
+        registry.set_item(replace(high, binding=gauge))
+    alias = replace(high, id="alias", binding=replace(gauge, offset=100_500))
+    registry.set_item(alias)
+    readings = CircuitReadings(load_channels())
+    now = datetime.now(UTC)
+    readings.set_device_value("logger", "", "CH1_1", 2, "MPa(g)", now, 1)
+    view = registry.view()
+    frame = readings.resolve(view, {}, False, now)
+    assert frame["alias"].value_si == 2_100_500
+    assert not readings.by_role(view, frame)["high"].valid
+    registry.replace_items(registry.items, {**registry.control_inputs, "high": "alias"})
+    assert readings.by_role(registry.view(), frame)["high"].value_si == 2_100_500

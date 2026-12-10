@@ -1,12 +1,11 @@
-"""Actuator controls and persistent dashboard layout preferences."""
+"""Compact actuator rows and fan airflow formulas."""
 
 from math import isfinite
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
-    QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-    QPushButton, QSpinBox, QVBoxLayout,
+    QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QFrame, QGridLayout, QHBoxLayout,
+    QLabel, QLineEdit, QPushButton, QVBoxLayout,
 )
 
 from hp_atp.models.circuit_analysis import Formula
@@ -14,13 +13,11 @@ from hp_atp.models.circuit_analysis import Formula
 
 ACTUATORS = ("compressor", "eev", "sa_fan", "ea_fan")
 FANS = ACTUATORS[2:]
-SECTIONS = ("actuators", "measurements", "trend", "ph")
 LABELS = {
     "compressor": "compressor_feedback", "eev": "eev_feedback", "sa_fan": "sa_fan",
     "ea_fan": "home_ev_fan", "actuators": "home_actuators", "measurements": "measure",
     "trend": "trend", "ph": "analysis_ph",
 }
-DEFAULT_HEIGHTS = {"measurements": 350, "trend": 480, "ph": 440}
 
 
 class CommandInput(QDoubleSpinBox):
@@ -33,23 +30,28 @@ class ActuatorCard(QFrame):
         super().__init__()
         self.tr, self.key, self.spec = tr, key, spec
         self.setObjectName("panel")
-        layout = QVBoxLayout(self)
+        layout = QGridLayout(self)
+        layout.setContentsMargins(5, 2, 5, 2)
+        layout.setHorizontalSpacing(5)
         label = QLabel(tr(LABELS[key]))
         label.setWordWrap(True)
-        layout.addWidget(label)
+        layout.addWidget(label, 0, 0)
         self.value = QLabel("—")
-        self.value.setObjectName("statusValue")
+        self.value.setObjectName("actuatorFeedback")
         self.value.setTextFormat(Qt.TextFormat.PlainText)
-        layout.addWidget(self.value)
+        layout.addWidget(self.value, 0, 3)
         self.target = QLabel()
         self.target.setTextFormat(Qt.TextFormat.PlainText)
-        layout.addWidget(self.target)
+        layout.addWidget(self.target, 0, 1)
+        self.sent = QLabel("—")
+        layout.addWidget(self.sent, 0, 2)
+        self.connection = QLabel("—")
+        layout.addWidget(self.connection, 0, 4)
         self.flow = None
         if key in FANS:
             self.flow = QLabel()
             self.flow.setTextFormat(Qt.TextFormat.PlainText)
-            layout.addWidget(self.flow)
-        layout.addStretch(1)
+            layout.addWidget(self.flow, 1, 0, 1, 3)
         self.commands = QFrame()
         controls = QVBoxLayout(self.commands)
         controls.setContentsMargins(0, 0, 0, 0)
@@ -77,15 +79,20 @@ class ActuatorCard(QFrame):
 
         self.send.clicked.connect(send_command)
         row.addWidget(self.send)
-        layout.addWidget(self.commands)
+        layout.addWidget(self.commands, 1, 3, 1, 2)
         self.update_feedback(None, True, False, None)
 
-    def update_feedback(self, value, manual, enabled, formula, *, target=None, source="SIMULATED"):
+    def update_feedback(self, value, manual, enabled, formula, *, target=None, sent=None, source="SIMULATED", status="data_offline"):
         valid = value is not None and isfinite(value) and self.spec is not None
         self.value.setText(f"{value:.6g} {self.spec.unit}".strip() if valid else "—")
         self.value.setToolTip(self.tr(source if valid else "data_offline"))
         target_text = f"{target:.6g} {self.spec.unit}".strip() if self.spec and target is not None else "—"
-        self.target.setText(f"{self.tr('setpoint')}  {target_text}")
+        self.target.setText(target_text)
+        self.target.setToolTip(self.tr("setpoint"))
+        self.sent.setText(f"{sent:.6g} {self.spec.unit}".strip() if self.spec and sent is not None else "—")
+        self.sent.setToolTip(self.tr("command"))
+        self.connection.setText(self.tr(status))
+        self.connection.setToolTip(self.tr("communication_status"))
         self.commands.setVisible(manual)
         self.commands.setEnabled(enabled and self.spec is not None)
         if not enabled:
@@ -101,31 +108,14 @@ class ActuatorCard(QFrame):
             self.flow.setText(f"{self.tr('home_airflow')}  {airflow}")
 
 
-class LayoutDialog(QDialog):
-    def __init__(self, tr, sections, actuators, heights, stacked, formulas, parent):
+class AirflowDialog(QDialog):
+    def __init__(self, tr, formulas, parent):
         super().__init__(parent)
         self.tr = tr
-        self.setWindowTitle(tr("home_layout"))
-        self.resize(540, 640)
+        self.setWindowTitle(tr("home_airflow"))
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel(tr("home_order_help")))
-        self.sections = self.order_list(tr, sections)
-        self.actuators = self.order_list(tr, actuators)
-        layout.addWidget(self.sections, 1)
-        layout.addWidget(self.actuators, 1)
         form = QFormLayout()
         layout.addLayout(form)
-        self.heights = {}
-        for key, height in heights.items():
-            spin = QSpinBox()
-            spin.setRange(260 if key == "ph" else 220, 1400)
-            spin.setValue(height)
-            spin.setSuffix(" px")
-            form.addRow(tr(LABELS[key]), spin)
-            self.heights[key] = spin
-        self.stacked = QCheckBox(tr("home_stack_charts"))
-        self.stacked.setChecked(stacked)
-        form.addRow(self.stacked)
         self.formulas = {}
         for key in FANS:
             field = QLineEdit(formulas.get(key).expression if key in formulas else "")
@@ -139,20 +129,6 @@ class LayoutDialog(QDialog):
         buttons.accepted.connect(self.validate)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
-
-    @staticmethod
-    def order_list(tr, keys):
-        widget = QListWidget()
-        widget.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
-        widget.setDefaultDropAction(Qt.DropAction.MoveAction)
-        for key in keys:
-            item = QListWidgetItem(tr(LABELS[key]), widget)
-            item.setData(Qt.ItemDataRole.UserRole, key)
-        return widget
-
-    @staticmethod
-    def order(widget):
-        return tuple(widget.item(index).data(Qt.ItemDataRole.UserRole) for index in range(widget.count()))
 
     def validate(self):
         formulas = {}

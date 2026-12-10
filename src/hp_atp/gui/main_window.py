@@ -17,13 +17,17 @@ from PySide6.QtWidgets import (
 from hp_atp import APP_NAME
 from hp_atp.acquisition.circuit_readings import CircuitReadings
 from hp_atp.acquisition.monitor import monitor_values
+from hp_atp.acquisition.stability import StabilityConfig, StabilityMonitor, StabilityResult
+from hp_atp.gui.stability_settings import StabilityDialog
 from hp_atp.core.config_manager import ConfigError, ConfigManager, Settings, write_json
 from hp_atp.core.automatic_control import AutomaticControl, Feedback
 from hp_atp.core.control_settings import ControlSettings
+from hp_atp.core.control_inputs import control_values
+from hp_atp.core.control_runtime import advance_controller
 from hp_atp.core.paths import RuntimePaths
 from hp_atp.communication.mock_client import MockClient
 from hp_atp.gui.automatic_settings import AutomaticSettingsDialog
-from hp_atp.core.protection import ControlProtection, REQUIRED_UNITS, circuit_protection, control_protection, execute_protection_stop
+from hp_atp.core.protection import REQUIRED_UNITS, circuit_protection, execute_protection_stop
 from hp_atp.core.protection_test import ProtectionTest
 from hp_atp.core.simulation_session import SimulationSession
 from hp_atp.core.state_machine import SystemState
@@ -88,13 +92,21 @@ class MainWindow(QMainWindow):
         self.circuit_data = CircuitPresenter(self.circuit_readings, self.tr_key)
         self.logger_debug = None
         self.paths = RuntimePaths.from_config(property_path)
+        self.stability_path = self.paths.settings.with_name("stability.json")
+        stability = StabilityConfig()
+        try:
+            if self.stability_path.exists():
+                stability = StabilityConfig(**json.loads(self.stability_path.read_text(encoding="utf-8")))
+        except (OSError, ValueError, TypeError):
+            logger.exception("Invalid stability settings")
+        self.stability = StabilityMonitor(stability)
         self.auto_path = self.paths.settings.with_name("automatic-control.json")
         self.auto_settings = None
         self.automatic = None
         self.test_automatic = None
         self.control_status = {}
         self.last_control_event = None
-        session.output_allowed = self.control_output_allowed
+        session.safety.mapped_inputs = {}
         try:
             if self.auto_path.is_file():
                 self.auto_settings = ControlSettings.from_document(
@@ -102,6 +114,7 @@ class MainWindow(QMainWindow):
                 )
         except (OSError, KeyError, ValueError, TypeError, AttributeError):
             logger.exception("Invalid automatic control settings")
+        session.safety.settings = self.auto_settings
         self.connection_store = ConnectionProfileStore(self.paths.connections)
         self.circuit_logger = CircuitLogger(self.connection_store, self.circuit_readings, self)
         self.circuit_store = CircuitStore(self.paths.circuits)
@@ -161,7 +174,9 @@ class MainWindow(QMainWindow):
                 variables[key] = (key, unit, float)
         for key in ("mode", "state", "protection"):
             variables[f"control_{key}"] = (f"Control {key} (code)", "", float)
-        self.trend = TrendPage(self.tr_key, variables, 3600000 // session.config.sample_ms + 2)
+        self.trend = TrendPage(self.tr_key, variables, 3600000 // session.config.sample_ms + 2, compact=True)
+        self.secondary_trend = TrendPage(self.tr_key, variables.copy(), self.trend.buffer.capacity,
+                                         initial=("sa_temperature", "sh"), compact=True)
         self.experiment = ExperimentPage(
             self.tr_key, self.recorder, session, self.open_trend, self.calculation_context,
             current_fluid=lambda: self.property_service.config.fluid,
@@ -181,9 +196,13 @@ class MainWindow(QMainWindow):
                              self.open_connection_settings, self.open_analysis_settings,
                              describe_device=self.describe_sensor_device, edit_limit=self.edit_monitor_limit,
                              layout_path=self.paths.dashboard, actuators=session.config.actuators,
-                             submit=self.submit_home_actuator,
+                             submit=self.submit_home_actuator, secondary_trend=self.secondary_trend,
+                             config_stability=self.open_stability_settings, show_limits=self.show_safety_limits,
                              status_actions={
-                                 "status": (("stop", "stop", "stop", lambda: self.perform(self.session.stop)),),
+                                 "status": (
+                                     ("home_start", "start", "start", lambda: self.perform_control("start", self.session.start)),
+                                     ("stop", "stop", "stop", lambda: self.perform_control("stop", self.session.stop)),
+                                 ),
                                  "record": (
                                      ("record_start", "home_record_start", "record_start", self.start_home_recording),
                                      ("record_stop", "home_record_stop", "record_stop", self.stop_home_recording),
@@ -260,18 +279,18 @@ class MainWindow(QMainWindow):
         bar = QFrame()
         bar.setObjectName("topbar")
         layout = QVBoxLayout(bar)
-        layout.setContentsMargins(theme.PAGE_MARGIN, 11, theme.PAGE_MARGIN, 9)
-        layout.setSpacing(7)
+        layout.setContentsMargins(theme.PAGE_MARGIN, 6, theme.PAGE_MARGIN, 5)
+        layout.setSpacing(3)
         brand_row = QHBoxLayout()
         brand = QVBoxLayout()
         brand.setSpacing(1)
         name = QLabel(APP_NAME)
         name.setObjectName("brand")
-        subtitle = QLabel("THERMAL ENGINEERING PLATFORM")
-        subtitle.setObjectName("caption")
         brand.addWidget(name)
-        brand.addWidget(subtitle)
         brand_row.addLayout(brand, 1)
+        self.mode = StatusBadge()
+        self.mode.setObjectName("modeBadge")
+        brand_row.addWidget(self.mode)
         self.simulation_button = ControlButton("simulation_toggle", "")
         self.simulation_button.clicked.connect(lambda: self.perform(self.toggle_simulation))
         brand_row.addWidget(self.simulation_button)
@@ -288,11 +307,10 @@ class MainWindow(QMainWindow):
         self.test_button.clicked.connect(self.open_protection_test)
         brand_row.addWidget(self.test_button)
         layout.addLayout(brand_row)
-        live = QHBoxLayout()
+        self.header_status = QWidget()
+        live = QHBoxLayout(self.header_status)
+        live.setContentsMargins(0, 0, 0, 0)
         live.setSpacing(7)
-        self.mode = StatusBadge()
-        self.mode.setObjectName("modeBadge")
-        live.addWidget(self.mode)
         self.header_badges = {
             key: (AlarmIndicator if key == "alarm" else StatusBadge)(self.tr_key(label))
             for key, label in (("connection", "connection"), ("status", "system_state"),
@@ -304,7 +322,8 @@ class MainWindow(QMainWindow):
         self.clock = QLabel()
         self.clock.setObjectName("clock")
         live.addWidget(self.clock)
-        layout.addLayout(live)
+        layout.addWidget(self.header_status)
+        self.header_status.hide()
         return bar
 
     def footer(self) -> QFrame:
@@ -378,8 +397,27 @@ class MainWindow(QMainWindow):
         if (self.protection_test is not None or not self.registry_ready or self.recorder.state != "idle"
                 or self.session.state not in {SystemState.IDLE, SystemState.DISCONNECTED}):
             return
-        dialog = RegistryDialog(self.measurements, self.circuit_readings, self.tr_key, self,
-                                source=source, board_id=board_id, address=address, calibration=calibration)
+        try:
+            profiles = self.connection_store.load()
+        except ConfigError:
+            return
+        devices = (("HIOKI LR8450", ("logger", "")), ("YOKOGAWA WT1806R", ("meter", "")),
+                   *((board.name, ("board", board.identifier)) for board in profiles.boards))
+
+        def test_device():
+            connections = ConnectionDialog(self.tr_key, self.connection_store, dialog)
+            connections.tabs.setCurrentIndex({"board": 0, "logger": 1, "meter": 2}.get(dialog.selected_device()[0], 0))
+            if connections.exec() == QDialog.DialogCode.Accepted:
+                self.startup_checks.start()
+                self.circuit_logger.configure(self.measurements.view())
+            connections.deleteLater()
+
+        dialog = RegistryDialog(
+            self.measurements, self.circuit_readings, self.tr_key, self,
+            source=source, board_id=board_id, address=address, calibration=calibration,
+            devices=devices, test_device=test_device,
+            discover=(lambda: self.open_logger_debug(owner=dialog)) if self.logger_debug is None else None,
+        )
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.apply_registry()
 
@@ -389,7 +427,10 @@ class MainWindow(QMainWindow):
         self.circuit_logger.configure(data)
         self.home.set_circuit(self.measurements.view(visible=True), self.circuit.node_name)
         self.trend.register_measurements(self.measurements.items)
+        self.secondary_trend.register_measurements(self.measurements.items)
         self.monitor_alarms.clear()
+        self.stability.reset()
+        self.result_cutoff = datetime.now(UTC)
 
     def switch_run_mode(self, mode):
         def clear():
@@ -402,6 +443,7 @@ class MainWindow(QMainWindow):
             self.circuit_data.set_diagram(None)
             self.circuit_data.set_diagram(self.measurements.view())
             self.trend.clear_live_data()
+            self.stability.reset()
             self.monitor_frame.clear()
             self.monitor_alarms.clear()
             self.control_status.clear()
@@ -409,6 +451,9 @@ class MainWindow(QMainWindow):
 
         self.run_modes.switch(RunMode(mode), stop_recording=self.recorder.stop,
                               disconnect=lambda: self.session.connected and self.session.disconnect(), clear=clear)
+        self.session.safety.mode = self.run_modes.mode
+        self.session.safety.monitor_stop = False
+        self.session.safety.mapped_inputs = {}
 
     def describe_sensor_device(self, binding):
         if not binding.source:
@@ -424,6 +469,24 @@ class MainWindow(QMainWindow):
         device = "LR8450" if binding.source == "logger" else "WT1806R"
         endpoint = f"{profile.host}:{profile.port}" if profile.host else profile.resource
         return f"{device} · {profile.transport.upper()} / {profile.protocol} · {endpoint or '—'}"
+
+    def show_safety_limits(self):
+        lines = []
+        for level, thresholds in self.session.safety.thresholds.items():
+            if not thresholds:
+                continue
+            lines.append(self.tr_key(f"safety_{level}"))
+            for role, value in thresholds.items():
+                display = f"{value / 1e6:.4g} MPa(a)" if role in ("high", "low") else f"{value - 273.15:.4g} °C"
+                lines.append(f"  {self.tr_key(role)}  {display}")
+        QMessageBox.information(self, self.tr_key("monitor_limits"), "\n".join(lines))
+
+    def open_stability_settings(self):
+        def apply(settings):
+            write_json(self.stability_path, asdict(settings))
+            self.stability = StabilityMonitor(settings)
+
+        StabilityDialog(self.tr_key, self.stability.settings, self.monitor_catalog(), apply, self).exec()
 
     def open_protection_test(self):
         if self.test_dialog is not None:
@@ -464,13 +527,14 @@ class MainWindow(QMainWindow):
         self.switch_run_mode(self.previous_mode)
         self.refresh()
 
-    def open_logger_debug(self, profile=None) -> None:
+    def open_logger_debug(self, profile=None, *, owner=None) -> None:
         if self.protection_test is not None:
             return
         if self.logger_debug is None:
             try:
-                dialog = LoggerDebug(self.tr_key, self.connection_store, self.circuit_store, self, profile=profile,
-                                     bind_measurement=lambda address, calibration: self.open_measurement_registry(
+                dialog = LoggerDebug(self.tr_key, self.connection_store, self.circuit_store, owner or self, profile=profile,
+                                     bind_measurement=owner.select_logger if owner is not None else
+                                     lambda address, calibration: self.open_measurement_registry(
                                          "logger", address=address, calibration=calibration,
                                      ))
             except (ConfigError, OSError) as exc:
@@ -586,14 +650,18 @@ class MainWindow(QMainWindow):
                                 condition=f"{rule.lower} / {rule.upper} {sample.unit}")
                 else:
                     logger.warning("Monitor limit %s: %s %s (%s)", label, sample.value, sample.unit, rule.action)
-            if rule.action == "stop" and test is None and self.session.state == SystemState.RUNNING:
-                self.session.emergency_stop()
+
         for key in previous.keys() - active.keys():
             if test:
                 test.record(now, "monitor:" + names.get(key, key), False, "", "", condition="")
             else:
                 logger.info("Monitor limit cleared: %s", previous[key])
         self.monitor_alarms = active
+        if test is None:
+            self.session.safety.monitor_stop = any(rule.action == "stop" and rule.key in active
+                                                   for rule in diagram.analysis.monitor_limits)
+            if self.session.safety.monitor_stop and self.session.state in {SystemState.RUNNING, SystemState.STOPPING}:
+                self.session.protection_stop("monitor_threshold")
 
     def open_startup_report(self) -> None:
         self.nav.setCurrentRow(self.pages["settings"])
@@ -710,6 +778,7 @@ class MainWindow(QMainWindow):
             self.close()
 
     def page_changed(self, index: int) -> None:
+        self.header_status.setVisible(index != self.pages["home"])
         self.update_navigation()
         if index == self.pages.get("logs"):
             self.logs.refresh()
@@ -880,6 +949,7 @@ class MainWindow(QMainWindow):
                     raise ValueError("New bounds exclude the current output")
             write_json(self.auto_path, asdict(settings))
             self.auto_settings = settings
+            self.session.safety.settings = settings
             for controller in (self.automatic, self.test_automatic):
                 if controller:
                     controller.startup = settings.startup
@@ -893,37 +963,33 @@ class MainWindow(QMainWindow):
         AutomaticSettingsDialog(self.auto_settings, apply, self).exec()
         self.render()
 
-    @staticmethod
-    def valid_control_values(frame):
-        return {key: sample.value_si for key, sample in frame.items()
-                if sample.valid and sample.value_si is not None}
+    def control_decision(self, roles, now, *, test=False):
+        mode = RunMode.TEST if test else self.run_modes.mode
+        values = control_values(roles, now, self.session.config.stale_after_s, mode)
+        healthy = all(key in values for key in REQUIRED_UNITS)
+        if test:
+            healthy = healthy and not self.protection_test.active
+        else:
+            healthy = healthy and self.session.measurements_fresh
+        decision = self.session.safety.evaluate(roles, values, healthy=healthy,
+                                                monitor_stop=bool(self.monitor_alarms) if test else None)
+        return values, decision
 
     def control_output_allowed(self, key, value):
-        if self.run_modes.mode != RunMode.SIMULATION or any(
-            rule.action == "stop" and rule.key in self.monitor_alarms
-            for rule in self.measurements.analysis.monitor_limits
-        ):
-            return False
-        settings = self.auto_settings
-        if settings is None:
-            return True
-        decision = control_protection(self.valid_control_values(self.session.measurements),
-                                      settings.warning, settings.limit, healthy=self.session.measurements_fresh)
-        if decision.level == "stop":
-            return False
-        return (decision.level != "limit"
-                or value <= self.session.setpoints.get(key, self.session.feedback.get(key, 0.)))
+        decision = self.session.safety.command_decision(self.session)
+        current = self.session.setpoints.get(key, self.session.feedback.get(key, 0.))
+        return self.session.safety.output_allowed(decision, value, current)
 
     def start_automatic(self):
         if (self.run_modes.mode != RunMode.SIMULATION or not self.auto_settings
                 or not isinstance(self.session.client, MockClient)
                 or (self.automatic and self.automatic.state != "Standby")):
             raise ValueError("start_unavailable")
-        values = self.valid_control_values(self.session.measurements)
         settings = self.auto_settings
-        decision = control_protection(values, settings.warning, settings.limit,
-                                      healthy=self.session.measurements_fresh)
-        if decision.level in ("stop", "limit"):
+        values, decision = self.control_decision(
+            self.circuit_readings.by_role(self.measurements.view(), self.circuit_data.frame), datetime.now(UTC),
+        )
+        if decision.level in ("stop", "limit") or "sa_temperature" not in values or not self.measurements.control_inputs["sh"]:
             raise ValueError("start_unavailable")
         initial = {key: cfg.lower for key, cfg in settings.loops.items()}
         self.session.start(initial=initial)
@@ -935,9 +1001,9 @@ class MainWindow(QMainWindow):
         self.automatic.stop()
 
     def reset_automatic(self):
-        settings = self.auto_settings
-        decision = control_protection(self.valid_control_values(self.session.measurements),
-                                      settings.warning, settings.limit, healthy=self.session.measurements_fresh)
+        _, decision = self.control_decision(
+            self.circuit_readings.by_role(self.measurements.view(), self.circuit_data.frame), datetime.now(UTC),
+        )
         if decision.level not in ("clear", "warning") or self.monitor_alarms:
             raise ValueError("start_unavailable")
         self.session.reset()
@@ -957,13 +1023,20 @@ class MainWindow(QMainWindow):
         settings = self.auto_settings
         if settings is None:
             return
-        values = self.valid_control_values(roles)
-        healthy = (not self.protection_test.active and not self.monitor_alarms
-                   if test else self.session.measurements_fresh)
-        decision = control_protection(values, settings.warning, settings.limit, healthy=healthy)
-        inputs = {"compressor": values["air_out"]} if "air_out" in values else {}
-        if result and result.metrics["sh"].value is not None:
-            inputs["eev"] = result.metrics["sh"].value
+        values, decision = self.control_decision(roles, now, test=test)
+        inputs = {"compressor": values["sa_temperature"]} if "sa_temperature" in values else {}
+        sh_key = self.measurements.control_inputs["sh"]
+        if sh_key == "metric:sh":
+            if result and result.timestamp and 0 <= (now - result.timestamp).total_seconds() < self.session.config.stale_after_s:
+                if result.metrics["sh"].value is not None:
+                    inputs["eev"] = result.metrics["sh"].value
+        elif sh_key:
+            mapped_sh = self.circuit_data.frame.get(sh_key)
+            if mapped_sh is not None:
+                sh_values = control_values({"sh": mapped_sh}, now, self.session.config.stale_after_s,
+                                           RunMode.TEST if test else self.run_modes.mode)
+                if "sh" in sh_values:
+                    inputs["eev"] = sh_values["sh"]
         if test and self.test_dialog.sh_value.text().strip():
             try:
                 sh = float(self.test_dialog.sh_value.text())
@@ -974,51 +1047,9 @@ class MainWindow(QMainWindow):
             except ValueError:
                 inputs.pop("eev", None)
         mode = "TEST" if test else self.control_modes.currentData()
-        if controller:
-            if not test and self.session.state in (SystemState.DISCONNECTED, SystemState.FAULT, SystemState.EMERGENCY_STOP):
-                if controller.state != "Standby":
-                    controller.state = "Fault"
-            elif not test and self.session.state != SystemState.RUNNING:
-                controller.stop()
-            outputs = controller.step(self.session.client.clock(), inputs, decision,
-                                      stopped=test or self.session.state == SystemState.IDLE)
-            if controller.state == "Fault":
-                if decision.level != "stop":
-                    reason = self.session.alarm if not test else None
-                    decision = ControlProtection("stop", reason or "Automatic input unavailable or control interrupted")
-                if test:
-                    execute_protection_stop(self.protection_test)
-                elif self.session.state in (SystemState.RUNNING, SystemState.STOPPING):
-                    self.session.emergency_stop()
-            elif not test and mode == "automatic" and self.session.state == SystemState.RUNNING:
-                pending = {item.actuator_id for item in self.session.queue}
-                if self.session.active:
-                    pending.add(self.session.active.actuator_id)
-                for key, value in outputs.items():
-                    if key not in pending and self.session.setpoints.get(key) != value:
-                        try:
-                            self.session.submit(key, value)
-                        except ValueError:
-                            self.session.emergency_stop()
-                            controller.state = "Fault"
-                            break
-        else:
-            outputs = {}
-            if not test and decision.level == "stop" and self.session.state in (SystemState.RUNNING, SystemState.STOPPING):
-                self.session.emergency_stop()
-        state = controller.state if controller else "Standby"
-        snapshot = {"mode": mode, "state": state, "protection": decision.level, "reason": decision.reason}
-        for key, cfg in settings.loops.items():
-            actual = inputs.get(key)
-            prefix = f"auto_{key}_"
-            snapshot[prefix + "target"] = cfg.target
-            snapshot[prefix + "actual"] = actual
-            snapshot[prefix + "error"] = cfg.target - actual if actual is not None else None
-            if controller and key in controller.telemetry:
-                p, i, d, calculation, _ = controller.telemetry[key]
-                snapshot.update({prefix + name: value for name, value in zip(("p", "i", "d", "calculated"), (p, i, d, calculation))})
-            snapshot[prefix + "final"] = outputs.get(key) if test else self.session.dispatched.get(key, self.session.setpoints.get(key))
-        event = (mode, state, decision.level, decision.reason)
+        snapshot = advance_controller(self.session, controller, settings, decision, inputs, mode,
+                                      self.protection_test if test else None)
+        event = tuple(snapshot[key] for key in ("mode", "state", "protection", "reason"))
         if event != self.last_control_event:
             logger.info("Control %s at %s: %s", event, now.isoformat(), values)
             self.last_control_event = event
@@ -1091,11 +1122,20 @@ class MainWindow(QMainWindow):
         self.render()
 
     def sample(self) -> None:
+        try:
+            self.sample_cycle()
+        except Exception:
+            logger.exception("Monitoring/control cycle failed")
+            if (self.run_modes.mode == RunMode.SIMULATION
+                    and self.session.state in {SystemState.RUNNING, SystemState.STOPPING}):
+                self.session.protection_stop("control_exception")
+
+    def sample_cycle(self) -> None:
         if self.logger_debug is None and (self.run_modes.mode == RunMode.HARDWARE or
                                            (self.run_modes.mode == RunMode.TEST and self.previous_mode == RunMode.HARDWARE)):
             self.circuit_logger.poll()
         if self.protection_test is None:
-            self.session.tick()
+            self.session.tick(dispatch=False)
         was_connected = self.last_connected
         self.last_connected = self.session.connected
         if (was_connected and not self.session.connected and self.recorder.state != "idle"
@@ -1118,7 +1158,8 @@ class MainWindow(QMainWindow):
         if self.run_modes.mode == RunMode.SIMULATION and self.session.measurements_fresh:
             stamp = max(sample.timestamp for sample in simulated.values())
             for key, spec in self.session.config.actuators.items():
-                for prefix, values in (("set", self.session.setpoints), ("fb", self.session.feedback)):
+                for prefix, values in (("set", self.session.setpoints), ("sent", self.session.dispatched),
+                                       ("fb", self.session.feedback)):
                     if key in values:
                         channel = f"{prefix}_{key}"
                         simulated[channel] = Measurement(channel, stamp, float(values[key]), spec.unit or "1",
@@ -1136,6 +1177,8 @@ class MainWindow(QMainWindow):
             self.circuit_data.model.cycle = self.current_calculation()
         self.monitor_frame = monitor_values(diagram, self.circuit_data.model, self.circuit_readings)
         self.evaluate_monitor_limits(diagram, now, test)
+        stability = self.stability.update(self.monitor_frame.get(self.stability.settings.key), now.timestamp())
+        self.show_stability(stability)
         if diagram is not None:
             self.home.update_circuit_metrics(
                 self.circuit_data.frame, self.circuit_data.formulas, self.circuit_data.points,
@@ -1155,13 +1198,22 @@ class MainWindow(QMainWindow):
             key for key, active in circuit_protection(self.session.config, roles, frame, now).items() if active
         ) if configured and self.run_modes.mode == RunMode.HARDWARE else ()
         if self.run_modes.mode == RunMode.SIMULATION:
+            self.session.safety.mapped_inputs = roles
             self.update_automatic(roles, self.current_calculation(), now)
+            self.session.dispatch_commands()
         self.trend.capture(self.session, roles)
         self.trend.capture_registry(frame, now)
         try:
             self.recorder.capture(self.session)
             self.recorder.capture_monitor(self.monitor_frame, now)
             self.recorder.capture_control(self.control_status, now)
+            if self.stability.settings.key:
+                self.recorder.capture_control({
+                    "stability_state": stability.status, "stability_range": stability.span,
+                    "stability_stddev": stability.stddev, "stability_slope": stability.slope,
+                    "stability_valid_since_utc": stability.valid_since,
+                    "stability_stable_since_utc": stability.stable_since,
+                }, now)
             result = self.current_calculation()
             if result is not None and self.last_calculated is not result:
                 self.last_calculated = result
@@ -1172,6 +1224,19 @@ class MainWindow(QMainWindow):
                 self.recorder.capture_calculated(result)
         except OSError as exc:
             self.report_recording_failure(exc)
+
+    def show_stability(self, result):
+        tr = self.tr_key
+        if not self.stability.settings.key:
+            self.home.stability_summary.setText("—")
+            return
+        label = tr(result.status)
+        if result.span is not None:
+            label += f" · Δ {result.span:.4g} · σ {result.stddev:.4g} · d/dt {result.slope:.4g}/s"
+        if result.valid_since is not None:
+            start = datetime.fromtimestamp(result.valid_since, UTC).astimezone().strftime("%H:%M:%S")
+            label += f" · {tr('stability_valid_since')} {start}"
+        self.home.stability_summary.setText(label)
 
     def report_recording_failure(self, error: OSError) -> None:
         logger = logging.getLogger(__name__)
@@ -1217,17 +1282,36 @@ class MainWindow(QMainWindow):
                 devices=devices,
                 started=started.astimezone().strftime("%Y-%m-%d %H:%M:%S") if started else "—",
                 duration=str(timedelta(seconds=int(total))) if total is not None else "—",
-                enabled={"stop": connected and state == SystemState.RUNNING,
+                enabled={"home_start": connected and state == SystemState.IDLE
+                                                and self.session.measurements_fresh
+                                                and (self.control_modes.currentData() == "manual" or self.auto_settings is not None),
+                         "stop": connected and state == SystemState.RUNNING,
                          "record_start": self.experiment.can_start() and self.recorder.state == "idle",
                          "record_stop": self.recorder.state != "idle"},
             )
-            if not self.home.stacked or self.home.charts.currentWidget() is self.trend:
+            if self.trend.isVisible():
                 self.trend.draw()
+            if self.secondary_trend.isVisible():
+                self.secondary_trend.buffer = self.trend.buffer
+                self.secondary_trend.draw()
+            summary = self.control_status
+            fields = " · ".join(str(summary[name]) for name in ("state", "protection", "reason") if summary.get(name))
+            stops = " / ".join(f"{self.tr_key(key)} {value / 1e6:.3g} MPa(a)" if key in ("high", "low")
+                               else f"{self.tr_key(key)} {value - 273.15:.3g} °C"
+                               for key, value in self.session.safety.thresholds["stop"].items())
+            self.home.control_summary.setText(f"{fields or self.tr_key('IDLE')}\n{self.tr_key('monitor_limits')}  {stops}")
+            limits = self.session.safety.thresholds
+            self.home.control_summary.setToolTip(json.dumps(limits, indent=2))
+            for trend in (self.trend, self.secondary_trend):
+                stability_result = self.stability.result if trend.history_path is None else StabilityResult("stability_waiting")
+                trend.graph.show_stability_intervals(stability_result, trend.buffer.latest)
             if self.measurements.analysis.points:
                 self.home.circuit_ph.update_points(
                     self.measurements.analysis.points, self.circuit_data.points,
                     self.property_service.diagram, self.property_service.version,
                 )
+            else:
+                self.home.circuit_ph.update_cycle(result, self.property_service.diagram, self.property_service.version)
         testing = self.protection_test is not None
         self.mode.update_value(self.tr_key("test_mode") if testing else self.run_modes.mode.name,
                                "danger" if testing else snapshot.mode_tone)
@@ -1251,16 +1335,22 @@ class MainWindow(QMainWindow):
             self.circuit.update_readings({key: value for key, value in references.items() if value}, by_sensor=True)
         manual_control = self.control_modes.currentData() == "manual"
         controls = self.control_data.snapshot(session=self.session, manual_control=manual_control)
-        self.control_modes.setEnabled(controls.modes_enabled and not testing)
-        self.home.control_modes.setEnabled(controls.modes_enabled and not testing)
+        mode_controls = self.run_modes.mode == RunMode.SIMULATION and controls.modes_enabled
+        self.control_modes.setEnabled(mode_controls)
+        self.home.control_modes.setEnabled(mode_controls)
         frame = self.circuit_data.frame
         hardware = self.run_modes.mode == RunMode.HARDWARE
         targets = {key: sample.value_si for key in self.session.config.actuators
                    if (sample := frame.get(f"set_{key}")) and sample.valid}
         feedback = {key: sample.value_si for key in self.session.config.actuators
                     if (sample := frame.get(f"fb_{key}")) and sample.valid}
+        sent = {key: sample.value_si for key in self.session.config.actuators
+                if (sample := frame.get(f"sent_{key}")) and sample.valid}
+        statuses = {key: ("SIMULATED" if connected and not testing else
+                          frame[f"fb_{key}"].invalid_reason or "logger_received" if f"fb_{key}" in frame else "data_offline")
+                    for key in self.session.config.actuators}
         self.home.update_actuators(self.session.feedback if connected and not testing else feedback,
-                                   manual=manual_control and not hardware, targets=targets,
+                                   manual=manual_control and not hardware, targets=targets, sent=sent, statuses=statuses,
                                    source="MEASURED" if hardware else "TEST_INPUT" if testing else "SIMULATED",
                                    enabled=manual_control and connected and state == SystemState.RUNNING and not testing)
         self.automatic_notice.setVisible(not manual_control)
@@ -1324,5 +1414,6 @@ class MainWindow(QMainWindow):
             self.report_recording_failure(exc)
         self.experiment.close_worker()
         self.trend.close_worker()
+        self.secondary_trend.close_worker()
         self.property_service.close()
         super().closeEvent(event)

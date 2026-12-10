@@ -4,11 +4,12 @@ import logging
 from collections import deque
 from dataclasses import replace
 from datetime import datetime
-from math import isfinite
 from uuid import UUID, uuid4
 
 from hp_atp.communication.base import DeviceClient, FaultInjection
-from hp_atp.core.protection import HARD_CEILINGS, REQUIRED_UNITS, evaluate_protection, execute_protection_stop
+from hp_atp.core.protection import REQUIRED_UNITS, execute_protection_stop
+from hp_atp.core.run_mode import RunMode
+from hp_atp.core.safety import CommandArbiter, SafetySupervisor
 from hp_atp.core.state_machine import StateEvent, StateMachine, SystemState
 from hp_atp.models.command import CommandRequest, CommandStatus, CommandUpdate
 from hp_atp.models.measurement import Measurement, RunOrigin
@@ -19,8 +20,9 @@ logger = logging.getLogger(__name__)
 class SimulationSession:
     def __init__(self, client: DeviceClient) -> None:
         self.client = client
-        self.output_allowed = None
         self.config = client.config
+        self.safety = SafetySupervisor(self.config)
+        self.arbiter = CommandArbiter(self.safety)
         self._state = StateMachine()
         self._connected = False
         self._required_samples: dict[str, tuple[datetime, float]] = {}
@@ -65,6 +67,8 @@ class SimulationSession:
         return self._setpoints.copy()
 
     def connect(self) -> None:
+        if self.safety.mode != RunMode.SIMULATION:
+            raise ValueError("start_unavailable")
         self.client.connect()
         if not self.client.get_status().connected:
             raise ValueError("Connection unavailable")
@@ -84,12 +88,16 @@ class SimulationSession:
         logger.warning("SIMULATION disconnected")
 
     def start(self, *, initial=None) -> None:
-        if self.state != SystemState.IDLE or not self.connected or self._alarm_reason():
+        if (self.safety.mode != RunMode.SIMULATION or self.safety.monitor_stop
+                or self.state != SystemState.IDLE or not self.connected or self._alarm_reason()
+                or self.safety.command_decision(self).level in {"stop", "limit"}):
             raise ValueError("start_unavailable")
         if initial is not None:
             from hp_atp.communication.mock_client import MockClient
             if not isinstance(self.client, MockClient):
                 raise ValueError("Automatic output is available only in simulation")
+            for actuator, value in initial.items():
+                self.arbiter.validate_target(actuator, value)
             self.client.model.targets.update(initial)
         self._state.dispatch(StateEvent.PREPARE)
         self._state.dispatch(StateEvent.READY)
@@ -122,14 +130,9 @@ class SimulationSession:
         self.client.inject_fault(fault)
 
     def submit(self, actuator: str, value: float) -> UUID:
-        spec = self.config.actuators[actuator]
-        if self.state != SystemState.RUNNING or not self.connected or self._alarm_reason():
+        if not self.connected:
             raise ValueError("start_unavailable")
-        if (not isfinite(value) or not spec.min <= value <= spec.max
-                or (actuator == "relay" and value not in (0, 1))):
-            raise ValueError("out_of_range")
-        if self.output_allowed and not self.output_allowed(actuator, value):
-            raise ValueError("start_unavailable")
+        self.arbiter.authorize(self, actuator, value, self._alarm_reason())
         for request in (*self.queue, self.active):
             if request is not None and request.actuator_id == actuator:
                 if request.setpoint == value:
@@ -143,14 +146,53 @@ class SimulationSession:
         self._record(request, CommandStatus.QUEUED)
         return request.request_id
 
-    def tick(self) -> None:
+    def tick(self, *, dispatch=True) -> None:
+        try:
+            self._tick()
+            if dispatch:
+                self.dispatch_commands()
+        except Exception:
+            logger.exception("Simulation control cycle failed")
+            self.protection_stop("control_exception")
+
+    def protection_stop(self, reason):
+        self.alarm = reason
+        self._state.dispatch(StateEvent.FAULT)
+        self.started_at = None
+        try:
+            execute_protection_stop(self.client)
+        except Exception:
+            logger.exception("Adapter immediate stop failed")
+        self._clear_commands(keep_status=True)
+        logger.warning("SIMULATION alarm %s", reason)
+
+    def dispatch_commands(self):
+        if self.connected:
+            try:
+                if (self.state in {SystemState.RUNNING, SystemState.STOPPING}
+                        and (decision := self.safety.command_decision(self)).level == "stop"):
+                    self.protection_stop(decision.reason)
+                    return
+                self._poll_commands(self.client.clock())
+            except Exception:
+                logger.exception("Command cycle failed")
+                self.protection_stop("control_exception")
+
+    def _tick(self) -> None:
         if not self._connected:
             return
         self.client.advance()
         if not self.connected:
+            if self.state in {SystemState.RUNNING, SystemState.STOPPING}:
+                self.protection_stop("communication")
             self.disconnect()
             return
         now = self.client.clock()
+        if self.state in {SystemState.RUNNING, SystemState.STOPPING}:
+            feedback = self.feedback
+            if any(not self.arbiter.valid_feedback(key, feedback.get(key)) for key in self.config.actuators):
+                self.protection_stop("feedback")
+                return
         self.measurements = self.client.get_measurements()
         self._frame_issue = self._check_frame(now)
         if self._frame_issue == "stale":
@@ -159,16 +201,11 @@ class SimulationSession:
                 for key, sample in self.measurements.items()
             }
         reason = self._alarm_reason()
-        if reason and self.state in {SystemState.RUNNING, SystemState.STOPPING}:
-            self.alarm = reason
-            self._state.dispatch(StateEvent.FAULT)
-            execute_protection_stop(self.client)
-            self._clear_commands()
-            self.started_at = None
-            logger.warning("SIMULATION alarm %s", reason)
+        if self.state in {SystemState.RUNNING, SystemState.STOPPING}:
+            if reason:
+                self.protection_stop(reason)
         if self.state == SystemState.STOPPING and not any(self.feedback.values()):
             self._state.dispatch(StateEvent.STOPPED)
-        self._poll_commands(now)
 
     def _check_frame(self, now: float) -> str | None:
         utc_now = self.client.utcnow()
@@ -197,53 +234,65 @@ class SimulationSession:
             return status_alarm or self._frame_issue
         if not self.measurements_fresh:
             return "stale"
-        for key, ceiling in HARD_CEILINGS.items():
-            if self.measurements[key].value_si >= ceiling:
-                return "high" if key == "high" else "hot"
-        return next((alarm for alarm, triggered in evaluate_protection(
-            self.config, self.measurements,
-        ).items() if triggered), None)
+        return self.safety.reason(self.measurements)
 
     def _poll_commands(self, now: float) -> None:
+        if self.active and now - self.last_sent >= self.config.timeout_s:
+            self._record(self.active, CommandStatus.TIMED_OUT, command=self.active.setpoint)
+            self.active = None
+            self.protection_stop("command_timeout")
+            return
         updates = self.client.poll_updates()
         if self.active:
             request = self.active
             for update in updates:
                 if update.request_id == request.request_id:
                     if update.status == CommandStatus.ACKNOWLEDGED:
+                        feedback = update.feedback if update.feedback is not None else self.feedback.get(request.actuator_id)
+                        if not self.arbiter.valid_feedback(request.actuator_id, feedback):
+                            self._record(request, CommandStatus.REJECTED, reason="feedback")
+                            self.active = None
+                            self.protection_stop("feedback")
+                            return
                         self._setpoints[request.actuator_id] = request.setpoint
                     self._record(request, update.status, command=request.setpoint, ack=update)
                     self.active = None
+                    if update.status == CommandStatus.REJECTED:
+                        self.protection_stop("command_rejected")
+                        return
                     break
-        if self.active and now - self.last_sent >= self.config.timeout_s:
-            self._record(self.active, CommandStatus.TIMED_OUT, command=self.active.setpoint)
-            self.active = None
-            self.client.cancel_pending()
         if self.state != SystemState.RUNNING or not self.queue or self.active or now - self.last_sent < self.config.interval_s:
             return
         request = self.queue.popleft()
-        if self.output_allowed and not self.output_allowed(request.actuator_id, request.setpoint):
-            self._record(request, CommandStatus.REJECTED, reason="Protection output limit")
+        try:
+            self.arbiter.authorize(self, request.actuator_id, request.setpoint, self._alarm_reason())
+        except ValueError as exc:
+            self._record(request, CommandStatus.REJECTED, reason=str(exc))
             return
         self.last_sent = now
         try:
             self.client.send_command(request)
         except (OSError, ValueError) as exc:
             self._record(request, CommandStatus.REJECTED, reason=str(exc))
+            self.protection_stop("command_send")
         else:
             self.active = request
             self.dispatched[request.actuator_id] = request.setpoint
             self._record(request, CommandStatus.SENT, command=request.setpoint)
 
-    def _clear_commands(self) -> None:
+    def _clear_commands(self, *, keep_status=False) -> None:
         if self.active:
             self._record(self.active, CommandStatus.CANCELLED, command=self.active.setpoint)
             self.active = None
-        self.client.cancel_pending()
+        try:
+            self.client.cancel_pending()
+        except Exception:
+            logger.exception("Adapter cancellation failed")
         while self.queue:
             self._record(self.queue.popleft(), CommandStatus.CANCELLED)
         self.dispatched.clear()
-        self.latest.clear()
+        if not keep_status:
+            self.latest.clear()
         self._setpoints.clear()
 
     def _record(
@@ -251,7 +300,10 @@ class SimulationSession:
         command: float | bool | None = None, ack: CommandUpdate | None = None,
         reason: str | None = None,
     ) -> None:
-        feedback = ack.feedback if ack and ack.feedback is not None else self.feedback.get(request.actuator_id)
+        try:
+            feedback = ack.feedback if ack and ack.feedback is not None else self.feedback.get(request.actuator_id)
+        except Exception:
+            feedback = None
         update = CommandUpdate(
             request.request_id, status, ack.timestamp if ack else self.client.utcnow(),
             command, feedback, ack.reason if ack else reason,

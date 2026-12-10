@@ -2,6 +2,7 @@ import os
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 import json
+import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -61,7 +62,7 @@ def test_window_starts_disconnected_and_simulation_can_be_toggled(tmp_path, monk
     assert "measurement:high" in window.home.row_ids
     assert not window.buttons["estop"].isEnabled()
     assert not window.experiment.controls["record_start"].isEnabled()
-    assert "metric:sh" in window.home.metric_cards
+    assert "metric:sh" in window.home.row_ids
     assert window.home.actuator_cards["compressor"].value.text() == "—"
     assert window.home.actuator_cards["eev"].value.text() == "—"
 
@@ -74,7 +75,7 @@ def test_window_starts_disconnected_and_simulation_can_be_toggled(tmp_path, monk
     assert window.home.actuator_cards["compressor"].value.text() == "31.5 Hz"
     assert window.home.actuator_cards["eev"].value.text() == "215 pulse"
     assert window.trend.buffer.series
-    assert "metric:sh" in window.home.metric_cards
+    assert "metric:sh" in window.home.row_ids
     window.experiment.fields["name"].setText("Simulation toggle")
     window.experiment.controls["record_start"].click()
     assert window.recorder.state == "recording"
@@ -535,7 +536,7 @@ def test_link_loss_stops_an_active_recording(tmp_path):
         app.processEvents()
 
 
-def test_home_card_layout_stacking_and_fan_airflow(tmp_path):
+def test_home_splitter_region_controls_and_fan_airflow(tmp_path):
     from hp_atp.models.circuit_analysis import Formula
 
     app = QApplication.instance() or QApplication([])
@@ -546,17 +547,18 @@ def test_home_card_layout_stacking_and_fan_airflow(tmp_path):
         assert tuple(home.actuator_cards) == ("compressor", "eev", "sa_fan", "ea_fan")
         assert home.actuator_cards["sa_fan"].flow.text().endswith("—")
         home.actuator_order = ("ea_fan", "sa_fan", "eev", "compressor")
-        home.section_order = ("ph", "trend", "actuators", "measurements")
-        home.stacked = True
         home.apply_layout()
         assert home.actuator_row.itemAt(0).widget() is home.actuator_cards["ea_fan"]
-        assert home.workspace.itemAt(1).widget() is home.charts
-        assert home.charts.count() == 2
+        assert home.right.count() == 4
+        home.maximize_region("ph")
+        assert not home.sections["ph"].isHidden()
+        assert home.sections["trend"].isHidden()
         home.show_trend()
-        assert home.charts.currentWidget() is window.trend
-        home.stacked = False
-        home.apply_layout()
-        assert home.workspace.itemAt(1).widget() is home.sections["ph"]
+        assert not home.sections["trend"].isHidden()
+        home.section_actions["ph"].setChecked(False)
+        assert home.sections["ph"].isHidden()
+        home.section_actions["ph"].setChecked(True)
+        assert not home.sections["ph"].isHidden()
         assert window.trend.parentWidget() is home.sections["trend"]
         home.airflow_formulas["sa_fan"] = Formula("SA", "rpm / 2", "m³/h")
         home.update_actuators({"sa_fan": 500, "ea_fan": 300}, manual=False, enabled=False)
@@ -566,3 +568,33 @@ def test_home_card_layout_stacking_and_fan_airflow(tmp_path):
         assert home.actuator_cards["sa_fan"].flow.text().endswith("—")
     finally:
         window.close()
+
+
+@pytest.mark.parametrize(("width", "height"), [(1366, 768), (1920, 1080)])
+def test_monitor_splitters_fit_viewport_and_persist(tmp_path, width, height):
+    app = QApplication.instance() or QApplication([])
+    settings = replace(ConfigManager.defaults(), data_directory=str(tmp_path / "experiments"))
+    session = SimulationSession(MockClient(SimulationConfig.load()))
+    window = MainWindow(settings, session, tmp_path / "refprop.json")
+    try:
+        window.show()
+        window.resize(width, height)
+        window.refresh()
+        app.processEvents()
+        home = window.home
+        assert window.width() == width and window.height() == height
+        assert home.measurement_summary.viewport().height() >= 130
+        for region in home.sections.values():
+            assert region.isVisible()
+            assert window.rect().contains(region.mapTo(window, region.rect().bottomRight()))
+        start = home.workspace_scroll.sizes()
+        home.workspace_scroll.moveSplitter(start[0] + 40, 1)
+        assert home.workspace_scroll.sizes() != start
+        expected = home.workspace_scroll.sizes()
+        home.save_splitters()
+        home.workspace_scroll.setSizes(start)
+        home.restore_splitters()
+        assert home.workspace_scroll.sizes() == expected
+    finally:
+        window.close()
+        app.processEvents()

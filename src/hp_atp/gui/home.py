@@ -7,16 +7,15 @@ from math import isfinite
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QDialogButtonBox, QFrame, QGridLayout, QHeaderView,
-    QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QTableView, QTabWidget, QVBoxLayout, QWidget,
+    QHBoxLayout, QLabel, QMenu, QPlainTextEdit, QPushButton, QSplitter, QTableView, QVBoxLayout, QWidget,
 )
 
 from hp_atp.acquisition.circuit_readings import UNITS
 from hp_atp.gui import theme
 from hp_atp.gui.channel_table import ChannelSummaryModel, ChannelTable
-from hp_atp.gui.circuit import scrollable
 from hp_atp.gui.circuit_ph import CircuitPH
-from hp_atp.gui.components import MetricCard, SectionHeader, StatusCard, configure_table
-from hp_atp.gui.home_cards import ACTUATORS, DEFAULT_HEIGHTS, FANS, SECTIONS, ActuatorCard, LayoutDialog
+from hp_atp.gui.components import SectionHeader, StatusCard, configure_table
+from hp_atp.gui.home_cards import ACTUATORS, FANS, ActuatorCard, AirflowDialog
 from hp_atp.gui.thermo import metric_display_units
 from hp_atp.gui.trend import TrendPage
 from hp_atp.models.circuit_analysis import PointDefinition, formula_variable, sensor_variable
@@ -44,7 +43,7 @@ class HomePage(QWidget):
     def __init__(self, tr: Callable[[str], str], channels,
                  trend: TrendPage, open_connections: Callable[[], None],
                  configure_analysis=None, *, status_actions=None, describe_device=None, edit_limit=None,
-                 layout_path=None, actuators=None, submit=None):
+                 layout_path=None, actuators=None, submit=None, secondary_trend=None, config_stability=None, show_limits=None):
         super().__init__()
         self.tr_key, self.channels = tr, channels
         self.open_connections = open_connections
@@ -63,26 +62,15 @@ class HomePage(QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
-        content = QWidget()
-        self.scroll = scrollable(content)
+        self.scroll = QWidget()
         outer.addWidget(self.scroll)
-        layout = QVBoxLayout(content)
-        layout.setContentsMargins(theme.PAGE_MARGIN, 10, theme.PAGE_MARGIN, 10)
-        layout.setSpacing(8)
+        layout = QVBoxLayout(self.scroll)
+        layout.setContentsMargins(theme.PAGE_MARGIN, 4, theme.PAGE_MARGIN, 3)
         self.icons = QGridLayout()
-        self.icons.setSpacing(theme.GAP)
+        self.icons.setSpacing(4)
         layout.addLayout(self.icons)
         self.preferences = QSettings(str(layout_path), QSettings.Format.IniFormat)
-        self.section_order = self.read_order("home/sections", SECTIONS)
         self.actuator_order = self.read_order("home/actuators", ACTUATORS)
-        self.card_heights = {}
-        for key, default in DEFAULT_HEIGHTS.items():
-            try:
-                value = self.preferences.value(f"home/height/{key}", default, type=int)
-            except (TypeError, ValueError):
-                value = default
-            self.card_heights[key] = min(1400, max(260 if key == "ph" else 220, value))
-        self.stacked = self.preferences.value("home/stack_charts", False, type=bool)
         self.airflow_formulas = {}
         for key in FANS:
             expression = self.preferences.value(f"home/airflow/{key}", "", type=str)
@@ -95,11 +83,10 @@ class HomePage(QWidget):
                 continue
 
         workspace = QWidget()
-        self.workspace_scroll = scrollable(workspace)
-        outer.addWidget(self.workspace_scroll, 1)
+        outer.addWidget(workspace, 1)
         self.workspace = QVBoxLayout(workspace)
-        self.workspace.setContentsMargins(theme.PAGE_MARGIN, 0, theme.PAGE_MARGIN, 10)
-        self.workspace.setSpacing(theme.GAP)
+        self.workspace.setContentsMargins(theme.PAGE_MARGIN, 0, theme.PAGE_MARGIN, 5)
+        self.workspace.setSpacing(4)
         toolbar = QHBoxLayout()
         toolbar.addWidget(QLabel(tr("control_mode")))
         self.control_modes = QComboBox()
@@ -109,7 +96,14 @@ class HomePage(QWidget):
         toolbar.addWidget(self.control_modes)
         toolbar.addStretch(1)
         layout_button = QPushButton(tr("home_layout"))
-        layout_button.clicked.connect(self.configure_layout)
+        menu = QMenu(layout_button)
+        layout_button.setMenu(menu)
+        menu.addAction(tr("monitor_reset_layout"), self.reset_layout)
+        menu.addAction(tr("monitor_fullscreen"), self.toggle_fullscreen)
+        menu.addAction(tr("home_airflow"), self.configure_layout)
+        self.layout_menu = menu
+        if config_stability:
+            toolbar.addWidget(QPushButton(tr("stability_settings"), clicked=config_stability))
         toolbar.addWidget(layout_button)
         self.workspace.addLayout(toolbar)
 
@@ -117,7 +111,13 @@ class HomePage(QWidget):
         actuator_layout = QVBoxLayout(actuator_panel)
         actuator_layout.setContentsMargins(0, 0, 0, 0)
         actuator_layout.addWidget(SectionHeader(tr("home_actuators")))
-        self.actuator_row = QHBoxLayout()
+        actuator_layout.setSpacing(2)
+        headings = QHBoxLayout()
+        for key in ("home_actuators", "setpoint", "command", "feedback", "connection"):
+            headings.addWidget(QLabel(tr(key)), 1)
+        actuator_layout.addLayout(headings)
+        self.actuator_row = QVBoxLayout()
+        self.actuator_row.setSpacing(2)
         actuator_layout.addLayout(self.actuator_row)
         self.actuator_cards = {key: ActuatorCard(tr, key, (actuators or {}).get(key), submit)
                                for key in ACTUATORS}
@@ -157,18 +157,53 @@ class HomePage(QWidget):
         self.measurement_views = []
         self.measurement_summary = self.measurement_view()
         measurements.addWidget(self.measurement_summary, 1)
-        self.metrics = QGridLayout()
-        self.metrics.setSpacing(theme.GAP)
-        measurements.addLayout(self.metrics)
-        self.metric_cards = {}
-        self.charts = QTabWidget()
         self.trend = trend
+        self.secondary_trend = secondary_trend
         self.circuit_ph = CircuitPH(tr)
-        self.sections = {"actuators": actuator_panel, "measurements": panel,
-                         "trend": self.chart_panel("trend"), "ph": self.chart_panel("analysis_ph")}
-        self.narrow = False
+        self.control_summary = QLabel("—")
+        self.control_summary.setWordWrap(True)
+        self.stability_summary = QLabel("—")
+        self.stability_summary.setWordWrap(True)
+        control = self.chart_panel("automatic_control")
+        if show_limits:
+            control.layout().itemAt(0).widget().setToolTip(tr("monitor_limits"))
+            menu.addAction(tr("monitor_limits"), show_limits)
+        control.layout().addWidget(self.control_summary)
+        control.layout().addWidget(self.stability_summary)
+        self.sections = {"measurements": panel, "actuators": actuator_panel,
+                         "trend": self.chart_panel("trend"), "trend_secondary": self.chart_panel("trend_secondary"),
+                         "ph": self.chart_panel("analysis_ph"), "automatic_control": control}
+        self.sections["trend"].layout().addWidget(self.trend, 1)
+        if secondary_trend is not None:
+            self.sections["trend_secondary"].layout().addWidget(secondary_trend, 1)
+        self.sections["ph"].layout().addWidget(self.circuit_ph, 1)
+        self.workspace_scroll = QSplitter(Qt.Orientation.Horizontal)
+        self.left = QSplitter(Qt.Orientation.Vertical)
+        self.right = QSplitter(Qt.Orientation.Vertical)
+        self.splitters = {"main": self.workspace_scroll, "left": self.left, "right": self.right}
+        self.workspace_scroll.addWidget(self.left)
+        self.workspace_scroll.addWidget(self.right)
+        self.workspace.addWidget(self.workspace_scroll, 1)
+        self.section_actions = {}
+        for key, widget in self.sections.items():
+            (self.left if key in ("measurements", "actuators") else self.right).addWidget(widget)
+            title = tr("measure" if key == "measurements" else "home_actuators" if key == "actuators" else key)
+            action = menu.addAction(title)
+            action.setCheckable(True)
+            action.setChecked(self.preferences.value(f"monitor/visible/{key}", True, type=bool))
+            action.toggled.connect(lambda visible, name=key: self.set_region_visible(name, visible))
+            widget.setHidden(not action.isChecked())
+            self.section_actions[key] = action
+            menu.addAction(f"{tr('monitor_maximize')} · {title}", lambda name=key: self.maximize_region(name))
+        self.focused_region = None
+        self.focus_sizes = {}
         self.rebuild()
         self.apply_layout()
+        self.restore_splitters()
+        self.update_columns()
+        for splitter in self.splitters.values():
+            splitter.setChildrenCollapsible(False)
+            splitter.splitterMoved.connect(self.save_splitters)
 
     def read_order(self, key, defaults):
         value = self.preferences.value(key, "", type=str).split(",")
@@ -185,74 +220,83 @@ class HomePage(QWidget):
         while self.actuator_row.count():
             self.actuator_row.takeAt(0)
         for key in self.actuator_order:
-            self.actuator_row.addWidget(self.actuator_cards[key], 1)
-        while self.workspace.count() > 1:
-            widget = self.workspace.takeAt(1).widget()
-            if widget is not None:
-                widget.hide()
+            self.actuator_row.addWidget(self.actuator_cards[key])
 
-        while self.charts.count():
-            self.charts.removeTab(0)
-        for key, chart in (("trend", self.trend), ("ph", self.circuit_ph)):
-            self.sections[key].layout().removeWidget(chart)
-        if self.stacked:
-            charts = {"trend": (self.trend, "trend"), "ph": (self.circuit_ph, "analysis_ph")}
-            for key in self.section_order:
-                if key in charts:
-                    chart, title = charts[key]
-                    self.charts.addTab(chart, self.tr_key(title))
-            self.charts.setMinimumHeight(max(self.card_heights["trend"], self.card_heights["ph"]))
+    def save_splitters(self, *_):
+        if self.focused_region is None:
+            for key, splitter in self.splitters.items():
+                self.preferences.setValue(f"monitor/splitter/{key}", splitter.saveState())
+            self.preferences.sync()
+
+    def restore_splitters(self):
+        for key, sizes in {"main": [510, 670], "left": [370, 160], "right": [150, 150, 150, 75]}.items():
+            splitter = self.splitters[key]
+            state = self.preferences.value(f"monitor/splitter/{key}")
+            if not state or not splitter.restoreState(state):
+                splitter.setSizes(sizes)
+            splitter.setChildrenCollapsible(False)
+
+    def set_region_visible(self, key, visible):
+        if self.focused_region is not None:
+            self.maximize_region(self.focused_region)
+        self.sections[key].setVisible(visible)
+        self.update_columns()
+        self.preferences.setValue(f"monitor/visible/{key}", visible)
+
+    def update_columns(self):
+        for splitter in (self.left, self.right):
+            splitter.setVisible(any(not splitter.widget(i).isHidden() for i in range(splitter.count())))
+
+    def maximize_region(self, key):
+        previous = self.focused_region
+        if previous is None:
+            self.focus_sizes = {name: splitter.sizes() for name, splitter in self.splitters.items()}
+        self.focused_region = None if previous == key else key
+        for name, widget in self.sections.items():
+            widget.setVisible(name == self.focused_region if self.focused_region else self.section_actions[name].isChecked())
+        self.update_columns()
+        if self.focused_region is None:
+            for name, sizes in self.focus_sizes.items():
+                self.splitters[name].setSizes(sizes)
+
+    def reset_layout(self):
+        if self.focused_region is not None:
+            self.maximize_region(self.focused_region)
+        for key, action in self.section_actions.items():
+            action.setChecked(True)
+            self.sections[key].show()
+        self.update_columns()
+        for key in self.splitters:
+            self.preferences.remove(f"monitor/splitter/{key}")
+        self.restore_splitters()
+
+    def toggle_fullscreen(self):
+        window = self.window()
+        if window.isFullScreen():
+            window.showNormal()
         else:
-            self.sections["trend"].layout().addWidget(self.trend, 1)
-            self.sections["ph"].layout().addWidget(self.circuit_ph, 1)
-        stack_added = False
-        for key in self.section_order:
-            if self.stacked and key in ("trend", "ph"):
-                if not stack_added:
-                    self.workspace.addWidget(self.charts)
-                    self.charts.show()
-                    stack_added = True
-                continue
-            widget = self.sections[key]
-            if key in self.card_heights:
-                widget.setMinimumHeight(self.card_heights[key])
-            self.workspace.addWidget(widget)
-            widget.show()
-        if not self.stacked:
-            self.trend.show()
-            self.circuit_ph.show()
-        self.workspace.addStretch(1)
+            window.showFullScreen()
 
     def configure_layout(self):
-        dialog = LayoutDialog(self.tr_key, self.section_order, self.actuator_order, self.card_heights,
-                              self.stacked, self.airflow_formulas, self)
+        dialog = AirflowDialog(self.tr_key, self.airflow_formulas, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
-            self.section_order = dialog.order(dialog.sections)
-            self.actuator_order = dialog.order(dialog.actuators)
-            self.stacked = dialog.stacked.isChecked()
-            self.card_heights = {key: spin.value() for key, spin in dialog.heights.items()}
             self.airflow_formulas = dialog.result_formulas
-            self.preferences.setValue("home/sections", ",".join(self.section_order))
-            self.preferences.setValue("home/actuators", ",".join(self.actuator_order))
-            self.preferences.setValue("home/stack_charts", self.stacked)
-            for key, value in self.card_heights.items():
-                self.preferences.setValue(f"home/height/{key}", value)
             for key in FANS:
                 formula = self.airflow_formulas.get(key)
                 self.preferences.setValue(f"home/airflow/{key}", formula.expression if formula else "")
             self.preferences.sync()
-            self.apply_layout()
         dialog.deleteLater()
 
     def show_trend(self):
-        if self.stacked:
-            self.charts.setCurrentWidget(self.trend)
-        self.workspace_scroll.ensureWidgetVisible(self.charts if self.stacked else self.sections["trend"])
+        if self.focused_region is not None and self.focused_region != "trend":
+            self.maximize_region(self.focused_region)
+        self.section_actions["trend"].setChecked(True)
 
-    def update_actuators(self, feedback, *, manual, enabled, targets=None, source="SIMULATED"):
+    def update_actuators(self, feedback, *, manual, enabled, targets=None, sent=None, source="SIMULATED", statuses=None):
         for key, card in self.actuator_cards.items():
             card.update_feedback(feedback.get(key), manual, enabled, self.airflow_formulas.get(key),
-                                 target=(targets or {}).get(key), source=source)
+                                 target=(targets or {}).get(key), sent=(sent or {}).get(key), source=source,
+                                 status=(statuses or {}).get(key, "data_offline"))
 
     def measurement_view(self):
         view = QTableView()
@@ -307,11 +351,6 @@ class HomePage(QWidget):
                                 for item in diagram.analysis.points if item.show_enthalpy)
             self.entries.update((f"metric:{key}", ("metric", self.tr_key(key), key))
                                 for key in dict.fromkeys(diagram.analysis.displayed_metrics))
-        for card in self.metric_cards.values():
-            card.deleteLater()
-        self.metric_cards = {key: MetricCard(name, self.tr_key(kind))
-                             for key, (kind, name, _) in self.entries.items() if kind == "metric"}
-        self.arrange_cards()
         self.rebuild_measurements()
         self.update_details()
         self.fit_overview()
@@ -429,9 +468,6 @@ class HomePage(QWidget):
                 label.setText(caption)
             self.table.update_reading(row, raw, current, unit, display_status,
                                       "primary" if value is not None else "neutral", rate)
-            if card := self.metric_cards.get(key):
-                card.update_value(current, unit, display_status)
-                card.update_change(rate)
             details.extend((("current_value", f"{current} {unit}".strip()),
                             ("updated_at", stamp.astimezone().isoformat(timespec="seconds") if stamp else "—"),
                             ("status", display_status)))
@@ -439,39 +475,17 @@ class HomePage(QWidget):
         if self.measurement_details.isVisible():
             self.update_details()
 
-    def resizeEvent(self, event) -> None:
+    def resizeEvent(self, event):
         super().resizeEvent(event)
-        narrow = event.size().width() < 850
-        if narrow != self.narrow:
-            self.narrow = narrow
-            self.arrange_cards()
         self.fit_overview()
 
-    def fit_overview(self) -> None:
-        content = self.scroll.widget()
-        available_width = self.width() - self.scroll.verticalScrollBar().sizeHint().width()
-        self.arrange_status_cards(available_width - 2 * theme.PAGE_MARGIN)
-        width = max(content.minimumSizeHint().width(), available_width)
-        preferred = content.heightForWidth(width) if content.hasHeightForWidth() else content.sizeHint().height()
-        content.setMinimumHeight(preferred)
-        available_height = self.height() // 2
-        height = min(preferred, max(0, available_height))
-        if self.scroll.maximumHeight() != height:
-            self.scroll.setFixedHeight(height)
-
-    def arrange_cards(self) -> None:
-        while self.metrics.count():
-            self.metrics.takeAt(0)
-        columns = 3 if self.narrow else 4
-        for column in range(4):
-            self.metrics.setColumnStretch(column, int(column < columns))
-        for index, card in enumerate(self.metric_cards.values()):
-            self.metrics.addWidget(card, index // columns, index % columns)
+    def fit_overview(self):
+        self.arrange_status_cards(self.width() - 2 * theme.PAGE_MARGIN)
 
     def arrange_status_cards(self, width: int) -> None:
         cards = [badge.parentWidget() for badge in self.icon_values.values()]
         sizes = [card.minimumSizeHint().width() for card in cards]
-        columns = min(len(cards), 3 if self.narrow else 5)
+        columns = len(cards)
         while columns > 1:
             required = sum(max(sizes[column::columns]) for column in range(columns))
             if required + (columns - 1) * self.icons.spacing() <= width:
@@ -529,7 +543,6 @@ class HomePage(QWidget):
                 tile.secondary.addLayout(buttons)
             if show_detail or actions:
                 tile.secondary.addStretch()
-        self.arrange_cards()
         self.fit_overview()
 
     def update_quick_status(self, *, devices, started, duration, enabled):

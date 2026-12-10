@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 import json
 from math import isfinite
 
-from hp_atp.core.protection import LIMITS, REQUIRED_UNITS, circuit_protection, execute_protection_stop
+from hp_atp.core.protection import LIMITS, REQUIRED_UNITS, circuit_protection, effective_limits, execute_protection_stop
 
 
 class ProtectionTest:
@@ -35,9 +35,10 @@ class ProtectionTest:
         self.generation += 1
 
     def conditions(self):
+        limits = effective_limits(self.config)
         return {
-            **{alarm: f"{role} {op} {getattr(self.config, setting):g} {REQUIRED_UNITS[role]}"
-               for alarm, role, setting, op in LIMITS},
+            **{alarm: f"{role} {op} {limits[role]:g} {REQUIRED_UNITS[role]}"
+               for alarm, role, _, op in LIMITS},
             "sensor": "test_sensor_condition",
             "stale": "test_link_condition",
         }

@@ -13,16 +13,25 @@ LIMITS = (
 )
 
 
+HARD_CEILINGS = {"high": 10_500_000., "discharge": 403.15}
+
+
+def effective_limits(config):
+    return {role: min(getattr(config, setting), HARD_CEILINGS.get(role, float("inf")))
+            for _, role, setting, _ in LIMITS}
+
+
 def evaluate_protection(config, samples, issue=None):
     """Return every condition so the caller can report transitions independently."""
     results = {
         "sensor": issue == "sensor",
         "stale": issue == "stale",
     }
-    for alarm, role, setting, comparison in LIMITS:
+    limits = effective_limits(config)
+    for alarm, role, _, comparison in LIMITS:
         sample = samples.get(role)
         value = sample.value_si if sample and sample.valid and sample.unit_si == REQUIRED_UNITS[role] else None
-        limit = getattr(config, setting)
+        limit = limits[role]
         results[alarm] = value is not None and value > 0 and (value >= limit if comparison == ">=" else value <= limit)
     return results
 
@@ -47,10 +56,6 @@ def circuit_protection(config, roles, frame, now, *, link_fault=False):
 
 def execute_protection_stop(executor):
     executor.set_running(False, immediate=True)
-
-
-# Fixed ceilings for the new automatic-control path, in Pa and K.
-HARD_CEILINGS = {"high": 10_500_000., "discharge": 403.15}
 
 
 @dataclass(frozen=True)
