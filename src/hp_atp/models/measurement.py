@@ -29,9 +29,12 @@ class Measurement:
     origin: RunOrigin
     source: DataSource
     invalid_reason: str | None = None
+    received_at: datetime | None = None
+    device_timestamp: datetime | None = None
 
     def __post_init__(self) -> None:
-        if self.timestamp.utcoffset() != timedelta(0):
+        stamps = (self.timestamp, self.received_at, self.device_timestamp)
+        if any(stamp is not None and stamp.utcoffset() != timedelta(0) for stamp in stamps):
             raise ValueError("Measurements require a UTC timestamp")
         if self.value_si is not None and not isfinite(self.value_si):
             raise ValueError("Measurement values must be finite")

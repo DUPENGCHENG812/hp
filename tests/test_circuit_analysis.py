@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 from PySide6.QtNetwork import QHostAddress, QTcpServer
-from PySide6.QtTest import QSignalSpy
+from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication
 
 from hp_atp.acquisition.circuit_readings import CircuitReadings, evaluated_formulas, flash_points
@@ -168,7 +168,8 @@ def test_background_logger_reads_bound_channel_and_invalidates_no_data():
             buffer.extend(bytes(peer.readAll()))
             if buffer.endswith(b"\r\n"):
                 requests.append(bytes(buffer))
-                peer.write(next(responses))
+                buffer.clear()
+                peer.write(next(responses, b":MEMORY:VREAL 9.99999E+99\r\n"))
 
         peer.readyRead.connect(reply)
         if peer.bytesAvailable():
@@ -177,14 +178,19 @@ def test_background_logger_reads_bound_channel_and_invalidates_no_data():
     server.newConnection.connect(accept)
     try:
         logger.configure(diagram)
-        for expected in (2.5e6, None):
-            logger.next_read = 0
-            completed = QSignalSpy(logger.transport.completed)
-            logger.poll()
-            assert completed.count() or completed.wait(3000)
+        for index, expected in enumerate((2.5e6, None), 1):
+            for _ in range(400):
+                QTest.qWait(2)
+                logger.poll()
+                value = dict(logger.manager.snapshot("logger").values).get("CH2_3")
+                if len(requests) == index and value is not None and (value.reason is not None) == (expected is None):
+                    break
+            else:
+                pytest.fail("No matching Logger sample")
             frame = readings.resolve(diagram, {}, False, datetime.now(UTC))
             assert (frame[node.id].value_si if node.id in frame else None) == expected
         assert requests == [b":MEMORY:VREAL? CH2_3\r\n"] * 2
+        assert len(peers) == 1
         assert readings.connection_state(node.sensor) == "logger_no_sample"
     finally:
         logger.cancel()

@@ -30,13 +30,16 @@ class CircuitReadings:
         self.channels = channels
         self.device_samples = {}
         self.device_errors = {}
+        self.device_timestamps = {}
         self.history = {}
         self.origin = None
 
-    def set_device_value(self, source, board_id, address, value, unit, stamp, lifetime) -> None:
+    def set_device_value(self, source, board_id, address, value, unit, stamp, lifetime, *, measured_at=None) -> None:
         key = source, board_id, address
         if (source not in ("logger", "board", "meter") or not address
                 or not isinstance(stamp, datetime) or stamp.utcoffset() != timedelta(0)
+                or (measured_at is not None and (not isinstance(measured_at, datetime)
+                    or measured_at.utcoffset() != timedelta(0) or measured_at > stamp))
                 or type(value) not in (float, int) or not isfinite(value) or not isfinite(lifetime)
                 or not 0 < lifetime <= 86400):
             self.clear_device_value(source, board_id, address, "sensor")
@@ -46,11 +49,13 @@ class CircuitReadings:
             self.clear_device_value(source, board_id, address, "stale")
             return
         self.device_errors.pop(key, None)
+        self.device_timestamps[key] = measured_at
         self.device_samples[key] = (value, unit, stamp, stamp + timedelta(seconds=lifetime))
 
     def clear_device_value(self, source, board_id, address, reason=None):
         key = source, board_id, address
         self.device_samples.pop(key, None)
+        self.device_timestamps.pop(key, None)
         if reason is not None:
             self.device_errors[key] = reason
 
@@ -61,6 +66,7 @@ class CircuitReadings:
     def clear_source(self, source: str) -> None:
         self.device_samples = {key: value for key, value in self.device_samples.items() if key[0] != source}
         self.device_errors = {key: value for key, value in self.device_errors.items() if key[0] != source}
+        self.device_timestamps = {key: value for key, value in self.device_timestamps.items() if key[0] != source}
         self.history.clear()
 
     def has_fresh_source(self, source: str, now: datetime) -> bool:
@@ -126,6 +132,7 @@ class CircuitReadings:
         for key, value in tuple(self.device_samples.items()):
             if now > value[3]:
                 del self.device_samples[key]
+                self.device_timestamps.pop(key, None)
                 self.device_errors[key] = "stale"
         frame = {}
         for node in diagram.layout.nodes:
@@ -155,8 +162,10 @@ class CircuitReadings:
                 conversion = UNITS.get(unit)
                 value = raw * conversion[1] + conversion[2] if conversion and conversion[0] == expected else None
             valid = value is not None and isfinite(value)
-            frame[node.id] = Measurement(node.id, stamp, value if valid else None, expected, origin, DataSource.MEASURED,
-                                         None if valid else "analysis_units_invalid")
+            device_time = self.device_timestamps.get((binding.source, binding.board_id, binding.input_channel))
+            frame[node.id] = Measurement(node.id, device_time or stamp, value if valid else None, expected,
+                                         origin, DataSource.MEASURED, None if valid else "analysis_units_invalid",
+                                         received_at=stamp, device_timestamp=device_time)
         return frame
 
     def comparison(self, key: str, value: float | None, when: datetime, seconds: int, *,

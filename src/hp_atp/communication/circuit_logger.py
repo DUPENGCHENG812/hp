@@ -1,85 +1,74 @@
-"""Read configured LR8450 bindings without involving the debug window."""
+"""Configure background LR8450 acquisition from registry bindings."""
 
-from datetime import UTC, datetime
-from time import monotonic
-
-from hp_atp.communication.logger_console import HIOKI_READ_QUERY, LoggerTransport, parse_value, read_command
+from hp_atp.communication.devices import DeviceManager, DeviceSnapshot, LinkState
+from hp_atp.communication.logger_acquisition import Channel, LoggerAcquisition
 from hp_atp.core.config_manager import ConfigError
+from hp_atp.core.protection import REQUIRED_UNITS
 
 
 class CircuitLogger:
-    def __init__(self, store, readings, parent):
-        self.store = store
-        self.readings = readings
-        self.transport = LoggerTransport(parent)
-        self.transport.completed.connect(self.completed)
-        self.targets = ()
-        self.index = 0
-        self.request = None
-        self.next_read = 0.0
+    def __init__(self, store, readings, parent=None, *, manager=None, stale_after=3.0):
+        self.store, self.readings = store, readings
+        self.manager = manager if manager is not None else DeviceManager()
+        self.stale_after = stale_after
         self.profile = None
-        self.periods = {}
-        self.due = {}
+        self.worker = None
+        self.targets = ()
+        self.revision = -1
 
     def configure(self, diagram):
         self.cancel()
-        self.readings.clear_source("logger")
-        units = {}
-        self.periods = {}
-        self.due.clear()
-        if diagram is not None:
-            for node in diagram.layout.nodes:
-                binding = node.sensor
-                if binding and binding.source == "logger" and binding.input_channel and binding.input_unit:
-                    units.setdefault(binding.input_channel, set()).add(binding.input_unit)
-                    self.periods[binding.input_channel] = getattr(node, "period", 0.0)
-        self.targets = tuple((address, next(iter(options))) for address, options in units.items() if len(options) == 1)
-        self.index = 0
-        self.next_read = 0
+        critical_ids = {key for role, key in getattr(diagram, "control_inputs", {}).items() if role in REQUIRED_UNITS}
+        targets = {}
+        invalid = set()
+        for node in diagram.layout.nodes if diagram else ():
+            binding = node.sensor
+            if not binding or binding.source != "logger" or not binding.input_channel or not binding.input_unit:
+                continue
+            address = binding.input_channel
+            period = max(.1, getattr(node, "period", .1))
+            critical = node.id in critical_ids or (not hasattr(diagram, "control_inputs")
+                                                    and binding.display_channel in REQUIRED_UNITS)
+            lifetime = self.stale_after if critical else max(3., 2 * period)
+            previous = targets.get(address)
+            if previous and previous.unit != binding.input_unit:
+                invalid.add(address)
+            targets[address] = (Channel(address, binding.input_unit, period, lifetime, critical) if previous is None else
+                                Channel(address, binding.input_unit, min(period, previous.period),
+                                        min(lifetime, previous.expires_in), critical or previous.critical))
+        self.targets = tuple(target for address, target in targets.items() if address not in invalid)
         try:
             self.profile = self.store.load().logger
         except ConfigError:
             self.profile = None
+        configured = self.profile and self.profile.host and self.profile.port and self.profile.transport == "tcp"
+        self.manager.publish("logger", DeviceSnapshot(LinkState.DISCONNECTED if configured else LinkState.UNCONFIGURED, 0))
+
+    def start(self):
+        profile = self.profile
+        if (self.worker is None and profile and profile.protocol == "hioki" and profile.transport == "tcp"
+                and profile.host and profile.port and self.targets):
+            self.revision = -1
+            self.worker = LoggerAcquisition(profile, self.targets, lambda data: self.manager.publish("logger", data))
+            self.worker.start()
 
     def cancel(self):
-        self.transport.cancel()
-        self.request = None
+        if self.worker:
+            self.worker.close()
+            self.worker = None
+        self.readings.clear_source("logger")
+        self.revision = -1
 
     def poll(self):
-        now = monotonic()
-        profile = self.profile
-        if (not profile or profile.protocol != "hioki" or profile.transport != "tcp"
-                or not profile.host or not profile.port or not self.targets
-                or self.transport.active or now < self.next_read):
+        self.start()
+        snapshot = self.manager.snapshot("logger")
+        if snapshot.revision == self.revision:
             return
-        for _ in self.targets:
-            target = self.targets[self.index]
-            self.index = (self.index + 1) % len(self.targets)
-            if now >= self.due.get(target[0], 0):
-                self.request = target
-                self.due[target[0]] = now + self.periods[target[0]]
-                break
-        else:
-            return
-        self.next_read = now + 0.1
-        try:
-            self.transport.submit(profile, read_command(HIOKI_READ_QUERY, self.request[0]))
-        except (ConfigError, ValueError) as exc:
-            self.readings.clear_device_value("logger", "", self.request[0], str(exc))
-            self.request = None
-
-    def completed(self, status, raw, elapsed):
-        request, self.request = self.request, None
-        if request is None:
-            return
-        address, unit = request
-        if status == "logger_received":
-            try:
-                value, unit = parse_value(raw, unit, hioki=True)
-            except ValueError as exc:
-                status = str(exc)
+        self.revision = snapshot.revision
+        for address, sample in snapshot.values:
+            if sample.reason:
+                self.readings.clear_device_value("logger", "", address, sample.reason)
             else:
-                lifetime = max(3, 2 * self.periods[address], 2 * len(self.targets) * self.profile.timeout_ms / 1000)
-                self.readings.set_device_value("logger", "", address, value, unit, datetime.now(UTC), lifetime)
-                return
-        self.readings.clear_device_value("logger", "", address, status)
+                self.readings.set_device_value("logger", "", address, sample.value, sample.unit,
+                                               sample.received_at, sample.expires_in,
+                                               measured_at=sample.measured_at)

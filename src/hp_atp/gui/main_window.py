@@ -125,7 +125,7 @@ class MainWindow(QMainWindow):
             logger.exception("Invalid automatic control settings")
         session.safety.settings = self.auto_settings
         self.connection_store = ConnectionProfileStore(self.paths.connections)
-        self.circuit_logger = CircuitLogger(self.connection_store, self.circuit_readings, self)
+        self.circuit_logger = CircuitLogger(self.connection_store, self.circuit_readings, self, stale_after=session.config.stale_after_s)
         self.circuit_store = CircuitStore(self.paths.circuits)
         self.circuit_stamp = None
         self.circuit_watch = QTimer(self, interval=1000)
@@ -531,7 +531,7 @@ class MainWindow(QMainWindow):
         self.test_id = uuid4()
         self.monitor_alarms.clear()
         self.circuit_readings.history.clear()
-        dialog = ProtectionTestDialog(self.tr_key, self.protection_test, nodes, self.circuit_readings, self)
+        dialog = ProtectionTestDialog(self.tr_key, self.protection_test, nodes, self.circuit_readings, self, stale_after=session.config.stale_after_s)
         self.test_dialog = dialog
         dialog.finished.connect(self.end_protection_test)
         dialog.show()
