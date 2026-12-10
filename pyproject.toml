@@ -1,0 +1,62 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hp-atp"
+version = "0.1.0"
+description = "Heat Pump Automated Test Platform"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "PySide6-Essentials>=6.8,<7",
+    "pyqtgraph>=0.13,<0.15",
+    "matplotlib>=3.9,<4",
+    "ctREFPROP>=0.10.5,<1",
+    "numpy>=1.25,<3",
+    "openpyxl>=3.1,<4",
+    "pyserial>=3.5,<4",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8,<10"]
+dev = [
+    "pytest>=8,<10",
+    "pytest-cov>=5,<8",
+    "ruff>=0.6,<1",
+    "mypy>=1.10,<2",
+]
+
+[project.scripts]
+hp-atp = "hp_atp.core.application:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+hp_atp = ["assets/*.png", "defaults/*.json", "locales/*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-ra"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["F", "I", "UP", "B"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["hp_atp"]
+
+[tool.mypy]
+python_version = "3.12"
+mypy_path = "src"
+files = ["src"]
+ignore_missing_imports = true
+
+[tool.coverage.run]
+source = ["hp_atp"]
+branch = true

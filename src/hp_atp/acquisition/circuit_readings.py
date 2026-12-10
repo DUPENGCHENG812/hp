@@ -1,0 +1,203 @@
+"""Resolve circuit sensor readings without feeding the equipment control session."""
+
+from bisect import bisect_right
+from collections import Counter, deque
+from collections.abc import Callable
+from datetime import datetime, timedelta
+from math import isfinite
+from operator import itemgetter
+
+from hp_atp.models.circuit_analysis import SENSOR_UNITS, formula_variable, sensor_variable
+from hp_atp.models.measurement import DataSource, Measurement, RunOrigin
+from hp_atp.thermodynamics.properties import PropertyError
+
+UNITS = {
+    "Pa": ("Pa", 1, 0), "kPa": ("Pa", 1000, 0), "MPa": ("Pa", 1e6, 0), "MPa(a)": ("Pa", 1e6, 0),
+    "K": ("K", 1, 0), "°C": ("K", 1, 273.15), "degC": ("K", 1, 273.15),
+    "kg/s": ("kg/s", 1, 0), "kg/h": ("kg/s", 1 / 3600, 0), "kg/min": ("kg/s", 1 / 60, 0),
+    "m³/s": ("m³/s", 1, 0), "m³/h": ("m³/s", 1 / 3600, 0),
+    "m3/s": ("m³/s", 1, 0), "m3/h": ("m³/s", 1 / 3600, 0),
+    "m/s": ("m/s", 1, 0), "%": ("1", .01, 0), "%RH": ("1", .01, 0), "1": ("1", 1, 0),
+}
+
+
+class CircuitReadings:
+    def __init__(self, channels) -> None:
+        self.channels = channels
+        self.device_samples = {}
+        self.device_errors = {}
+        self.history = {}
+        self.origin = None
+
+    def set_device_value(self, source, board_id, address, value, unit, stamp, lifetime) -> None:
+        key = source, board_id, address
+        self.device_errors.pop(key, None)
+        self.device_samples[key] = (value, unit, stamp, stamp + timedelta(seconds=lifetime))
+
+    def clear_device_value(self, source, board_id, address, reason=None):
+        key = source, board_id, address
+        self.device_samples.pop(key, None)
+        if reason is not None:
+            self.device_errors[key] = reason
+
+    def connection_state(self, binding):
+        key = binding.source, binding.board_id, binding.input_channel
+        return self.device_errors.get(key, "logger_received" if key in self.device_samples else "data_offline")
+
+    def clear_source(self, source: str) -> None:
+        self.device_samples = {key: value for key, value in self.device_samples.items() if key[0] != source}
+        self.device_errors = {key: value for key, value in self.device_errors.items() if key[0] != source}
+        self.history.clear()
+
+    def has_fresh_source(self, source: str, now: datetime) -> bool:
+        return any(key[0] == source and isfinite(sample[0]) and now <= sample[3]
+                   for key, sample in self.device_samples.items())
+
+    def sensor_unit(self, node):
+        channel = self.channels.get(node.sensor.display_channel)
+        return SENSOR_UNITS.get(node.kind) or (channel.unit_si if channel else "")
+
+    def raw_sample(self, node, now):
+        binding = node.sensor
+        sample = self.device_samples.get((binding.source, binding.board_id, binding.input_channel))
+        return sample if sample is not None and now <= sample[3] else None
+
+    @staticmethod
+    def by_role(diagram, frame):
+        if diagram is None:
+            return {}
+        roles = [node for node in diagram.layout.nodes if node.sensor and node.sensor.display_channel]
+        counts = Counter(node.sensor.display_channel for node in roles)
+        return {node.sensor.display_channel: frame[node.id] for node in roles
+                if counts[node.sensor.display_channel] == 1 and node.id in frame}
+
+    def with_test_inputs(self, diagram, actual, overrides):
+        if diagram is None:
+            return {}
+        effective = dict(actual)
+        for node in diagram.layout.nodes:
+            if node.sensor and node.id in overrides and (unit := self.sensor_unit(node)):
+                value, stamp = overrides[node.id]
+                effective[node.id] = Measurement(
+                    node.id, stamp, value, unit, RunOrigin.HARDWARE, DataSource.TEST_INPUT,
+                    "sensor" if value is None else None,
+                )
+        return effective
+
+    def resolve(self, diagram, simulated, simulation_active: bool, now: datetime) -> dict[str, Measurement]:
+        origin = RunOrigin.SIMULATION if simulation_active else RunOrigin.HARDWARE
+        if origin != self.origin:
+            self.origin = origin
+            self.history.clear()
+        if diagram is None:
+            return {}
+        self.device_samples = {key: value for key, value in self.device_samples.items() if now <= value[3]}
+        frame = {}
+        for node in diagram.layout.nodes:
+            binding = node.sensor
+            if binding is None:
+                continue
+            expected = self.sensor_unit(node)
+            if simulation_active:
+                reading = simulated.get(binding.display_channel)
+                if reading is not None and reading.unit_si == expected:
+                    frame[node.id] = Measurement(node.id, reading.timestamp, reading.value_si, reading.unit_si,
+                                                 origin, reading.source, reading.invalid_reason)
+                continue
+            reading = self.raw_sample(node, now)
+            if reading is None:
+                continue
+            raw, unit, stamp, _ = reading
+            if not expected:
+                continue
+            if binding.input_unit:
+                value = raw * binding.scale + binding.offset if binding.input_unit == unit else None
+            else:
+                conversion = UNITS.get(unit)
+                value = raw * conversion[1] + conversion[2] if conversion and conversion[0] == expected else None
+            valid = value is not None and isfinite(value)
+            frame[node.id] = Measurement(node.id, stamp, value if valid else None, expected, origin, DataSource.MEASURED,
+                                         None if valid else "analysis_units_invalid")
+        return frame
+
+    def comparison(self, key: str, value: float | None, when: datetime, seconds: int, *,
+                   transform: Callable[[float], float] | None = None) -> float | None:
+        samples = self.history.setdefault(key, deque(maxlen=10_000))
+        if not samples or when > samples[-1][0]:
+            samples.append((when, value))
+        if value is None:
+            return None
+        target = when - timedelta(seconds=seconds)
+        index = bisect_right(samples, target, key=itemgetter(0)) - 1
+        if index < 0:
+            return None
+        stamp, previous = samples[index]
+        if previous is None or (target - stamp).total_seconds() > max(2, seconds * .1):
+            return None
+        if transform is not None:
+            try:
+                value, previous = transform(value), transform(previous)
+            except ValueError:
+                return None
+        if previous == 0:
+            return None
+        rate = (value - previous) / previous * 100
+        return rate if isfinite(rate) else None
+
+
+def flash_points(definitions, readings, backend):
+    result = {}
+    if backend is None:
+        return result
+    for point in definitions:
+        pressure = readings.get(point.pressure)
+        temperature = readings.get(point.temperature)
+        if (not pressure or not temperature or not pressure.valid or not temperature.valid
+                or pressure.unit_si != "Pa" or temperature.unit_si != "K"
+                or pressure.value_si <= 0 or temperature.value_si <= 0
+                or pressure.origin != temperature.origin):
+            continue
+        try:
+            properties = backend.flash("PT", pressure.value_si, temperature.value_si)
+        except (PropertyError, OSError, ValueError):
+            continue
+        result[point.key] = (properties, max(pressure.timestamp, temperature.timestamp))
+    return result
+
+
+def evaluated_formulas(analysis, readings, points, *, age=None, cycle=None):
+    values = {sensor_variable(key): point.value_si for key, point in readings.items() if point.valid}
+    stamps = {sensor_variable(key): point.timestamp for key, point in readings.items() if point.valid}
+    for key, (properties, stamp) in points.items():
+        if age is not None and stamp < age:
+            continue
+        values["h_" + key] = properties.enthalpy_j_kg
+        stamps["h_" + key] = stamp
+    if cycle is not None:
+        for key, metric in cycle.metrics.items():
+            if metric.value is not None and isfinite(metric.value):
+                values["m_" + key] = metric.value
+                stamps["m_" + key] = cycle.timestamp
+    result = {}
+    definitions = {formula_variable(item.key): item for item in analysis.formulas}
+    for formula in ordered_formulas(analysis.formulas):
+        variable = formula_variable(formula.key)
+        try:
+            value = formula.evaluate(values)
+            times = [stamps[name] for name in formula.names if stamps.get(name) is not None]
+            stamp = max(times, default=None)
+            values[variable], stamps[variable] = value, stamp
+            result[formula.key] = value, stamp
+        except (ArithmeticError, KeyError, ValueError):
+            result[formula.key] = None, None
+    return {item.key: result.get(item.key, (None, None)) for item in definitions.values()}
+
+
+def ordered_formulas(formulas):
+    pending = {formula_variable(item.key): item for item in formulas}
+    while pending:
+        ready = [key for key, item in pending.items() if not item.names.intersection(pending)]
+        if not ready:
+            return
+        for key in ready:
+            yield pending.pop(key)

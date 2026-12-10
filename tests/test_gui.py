@@ -1,0 +1,562 @@
+import os
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+import json
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QApplication, QDoubleSpinBox, QInputDialog, QLabel, QMessageBox, QPushButton
+
+from hp_atp.communication.mock_client import MockClient
+from hp_atp.communication.profiles import BoardProfile
+from hp_atp.core.config_manager import ConfigManager
+from hp_atp.core.simulation_session import SimulationSession
+from hp_atp.core.state_machine import SystemState
+from hp_atp.gui.main_window import MainWindow
+from hp_atp.gui.startup_checks import CheckRow
+from hp_atp.simulation.config import SimulationConfig
+from hp_atp.thermodynamics.cycle import analyze
+
+
+def test_language_setting_is_persisted_to_the_active_config(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    manager = ConfigManager(tmp_path / "custom-settings.json")
+    original = replace(ConfigManager.defaults(), data_directory=str(tmp_path / "experiments"))
+    manager.save(original)
+    property_path = tmp_path / "refprop.json"
+
+    for previous, language, title in (
+        ("ja", "zh", "モリエル線図"), ("zh", "en", "莫里尔图"), ("en", "ja", "Mollier Diagram"),
+    ):
+        settings = manager.load()
+        session = SimulationSession(MockClient(SimulationConfig.load()))
+        window = MainWindow(settings, session, property_path, config_manager=manager)
+        try:
+            assert settings.language == previous
+            assert window.windowTitle() == "ThermoLab"
+            assert window.findChild(QLabel, "brand").text() == "ThermoLab"
+            assert window.nav.item(window.pages["thermo"]).text() == title
+            assert window.language_settings.choice.currentData() == previous
+            window.language_settings.choice.setCurrentIndex(window.language_settings.choice.findData(language))
+            window.language_settings.save_button.click()
+            assert window.language_settings.feedback.text() == window.tr_key("language_restart")
+            assert manager.load() == replace(original, language=language)
+            assert not session.connected
+        finally:
+            window.close()
+            app.processEvents()
+
+
+def test_window_starts_disconnected_and_simulation_can_be_toggled(tmp_path, monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    settings = replace(ConfigManager.defaults(), data_directory=str(tmp_path / "experiments"))
+    session = SimulationSession(MockClient(SimulationConfig.load()))
+    window = MainWindow(settings, session, tmp_path / "refprop.json")
+    window.show()
+    app.processEvents()
+    assert window.stack.count() == 7
+    assert session.state == SystemState.DISCONNECTED
+    assert not session.measurements
+    assert "SIMULATION" not in window.status.text()
+    assert not window.home.row_ids
+    assert not window.buttons["estop"].isEnabled()
+    assert not window.experiment.controls["record_start"].isEnabled()
+    assert not window.home.metric_cards
+    assert window.home.actuator_cards["compressor"].value.text() == "—"
+    assert window.home.actuator_cards["eev"].value.text() == "—"
+
+    window.simulation_button.click()
+    assert session.state == SystemState.IDLE
+    assert "SIMULATION" in window.status.text()
+    assert session.measurements["high"].valid
+    session.client.model.feedback.update(compressor=31.5, eev=215)
+    window.render()
+    assert window.home.actuator_cards["compressor"].value.text() == "31.5 Hz"
+    assert window.home.actuator_cards["eev"].value.text() == "215 pulse"
+    assert window.trend.buffer.series
+    assert not window.home.metric_cards
+    window.experiment.fields["name"].setText("Simulation toggle")
+    window.experiment.controls["record_start"].click()
+    assert window.recorder.state == "recording"
+    window.simulation_button.click()
+    assert session.state == SystemState.DISCONNECTED
+    assert not session.measurements
+    assert "SIMULATION" not in window.status.text()
+    assert not window.home.row_ids
+    assert not window.trend.buffer.series
+    assert window.recorder.state == "idle"
+    assert not window.experiment.controls["record_start"].isEnabled()
+
+    window.simulation_button.click()
+    window.nav.setCurrentRow(window.pages["manual"])
+    assert set(window.control) == {"compressor", "eev", "sa_fan", "ea_fan", "relay"}
+    modes = window.control_modes
+    assert modes.currentData() == "manual"
+    assert modes.isEnabled()
+    window.home.control_modes.setCurrentIndex(window.home.control_modes.findData("automatic"))
+    assert modes.currentData() == "automatic"
+    assert window.home.actuator_cards["compressor"].commands.isHidden()
+    assert not window.automatic_notice.isHidden()
+    assert not window.buttons["start"].isEnabled()
+    assert window.buttons["estop"].isEnabled()
+    assert all(not spin.isEnabled() for spin in window.control_inputs)
+    assert session.state == SystemState.IDLE
+    assert not session.dispatched
+    modes.setCurrentIndex(modes.findData("manual"))
+    assert window.automatic_notice.isHidden()
+    assert window.home.control_modes.currentData() == "manual"
+    assert not window.home.actuator_cards["compressor"].commands.isHidden()
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Cancel)
+    window.buttons["start"].click()
+    assert session.state == SystemState.IDLE
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes)
+    window.buttons["start"].click()
+    assert session.state == SystemState.RUNNING
+    assert not modes.isEnabled()
+    window.nav.setCurrentRow(window.pages["home"])
+    card = window.home.actuator_cards["compressor"]
+    assert card.send.isEnabled()
+    card.command.setValue(60)
+    assert not session.dispatched
+    card.send.click()
+    assert card.command_status.text() == window.tr_key("home_command_accepted")
+    assert session.dispatched["compressor"] == 60
+    window.nav.setCurrentRow(window.pages["manual"])
+    window.buttons["estop"].click()
+    assert session.state == SystemState.EMERGENCY_STOP
+    window.close()
+    assert not window.timer.isActive()
+    assert not session.connected
+
+
+def test_home_status_actions_show_live_devices_and_recording_duration(tmp_path, monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    settings = replace(ConfigManager.defaults(), language="en", data_directory=str(tmp_path / "experiments"))
+    session = SimulationSession(MockClient(SimulationConfig.load()))
+    window = MainWindow(settings, session, tmp_path / "refprop.json")
+    clock = [100.0]
+    window.recorder.clock = lambda: clock[0]
+    monkeypatch.setattr(QInputDialog, "getText", lambda *_: ("Quick recording", True))
+    try:
+        window.nav.setCurrentRow(window.pages["home"])
+        window.show()
+        app.processEvents()
+        window.render()
+        home = window.home
+        grid = home.icons
+        connection_card = home.icon_values["connection"].parentWidget()
+        for width in (1400, 850, 1400):
+            window.resize(width, 760)
+            app.processEvents()
+            window.render()
+            columns = home.status_columns
+            assert grid.getItemPosition(grid.indexOf(connection_card)) == (1 // columns, 1 % columns, 1, 1)
+            elapsed_card = home.icon_values["elapsed"].parentWidget()
+            assert grid.getItemPosition(grid.indexOf(elapsed_card)) == (4 // columns, 4 % columns, 1, 1)
+            assert all(not label.wordWrap() for label in (*home.icon_values.values(), *home.status_details.values()))
+        assert home.findChild(QLabel, "heading") is None
+        assert home.findChild(QPushButton, "estop") is None
+        buttons = window.home.status_buttons
+        details = window.home.status_details
+        for key in ("connection", "record"):
+            badge = home.icon_values[key]
+            badge.parentWidget().layout().activate()
+            assert details[key].x() > badge.geometry().right()
+            assert details[key].font().pixelSize() < badge.font().pixelSize()
+        assert buttons["stop"].x() > home.icon_values["status"].geometry().right()
+        assert all(not button.isEnabled() for button in buttons.values())
+        assert "P1 · Not configured" in details["connection"].text()
+        assert "HIOKI LR8450 · Not configured" in details["connection"].text()
+        assert "YOKOGAWA WT1806R · Not configured" in details["connection"].text()
+        board = BoardProfile("DAIKIN P1", port="COM6")
+        window.startup_checks.boards = (board,)
+        window.startup_checks.rows[board.identifier] = CheckRow(board.name, "device_com_seen", "success", board.port)
+        window.startup_checks.network_result("device_meter", "device_tcp_ok", "")
+        window.render()
+        assert "DAIKIN P1 (COM6) · COM detected" in details["connection"].text()
+        assert "YOKOGAWA WT1806R · TCP test passed" in details["connection"].text()
+        assert "Interface detected" in window.home.icon_values["connection"].text()
+
+        window.circuit_readings.set_device_value("logger", "", "U1-01", 25.0, "°C", datetime.now(UTC), 60)
+        window.render()
+        assert "HIOKI LR8450 · Receiving data" in details["connection"].text()
+        assert "Connected" in window.home.icon_values["connection"].text()
+        window.circuit_readings.clear_source("logger")
+
+        window.simulation_button.click()
+        assert "MockClient" not in details["connection"].text()
+        assert "HIOKI LR8450 · Not configured" in details["connection"].text()
+        assert "SIMULATION" in window.mode.text()
+        assert buttons["record_start"].isEnabled()
+        buttons["record_start"].click()
+        assert window.recorder.state == "recording"
+        start_text = window.recorder.started_at.astimezone().strftime("%Y-%m-%d %H:%M:%S")
+        assert start_text in details["record"].text()
+        assert not buttons["record_start"].isEnabled()
+        clock[0] += 30
+        window.experiment.controls["pause"].click()
+        clock[0] += 45
+        window.render()
+        assert "0:01:15" in details["record"].text()
+        buttons["record_stop"].click()
+        clock[0] += 5
+        window.render()
+        assert window.recorder.state == "idle"
+        assert start_text in details["record"].text()
+        assert "0:01:15" in details["record"].text()
+        assert not buttons["record_stop"].isEnabled()
+
+        session.start()
+        window.refresh()
+        assert buttons["stop"].isEnabled()
+        buttons["stop"].click()
+        assert session.state in {SystemState.STOPPING, SystemState.IDLE}
+        assert not buttons["stop"].isEnabled()
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_trend_png_export_and_refprop_offline_gui(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog
+
+    monkeypatch.delenv("RPPREFIX", raising=False)
+    app = QApplication.instance() or QApplication([])
+    settings = ConfigManager(tmp_path / "unused.json").load()
+    session = SimulationSession(MockClient(SimulationConfig.load()))
+    window = MainWindow(settings, session, tmp_path / "refprop.json")
+    window.show()
+    window.simulation_button.click()
+    assert window.stack.currentWidget() is window.home
+    assert window.trend.parentWidget() is window.home.sections["trend"]
+    window.refresh()
+    app.processEvents()
+    target = tmp_path / "trend.png"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: (str(target), ""))
+    window.trend.export()
+    assert target.read_bytes().startswith(b"\x89PNG")
+    window.nav.setCurrentRow(window.pages["thermo"])
+    window.refresh()
+    assert window.thermo.canvas.isVisible()
+    window.close()
+
+
+def test_disconnect_clears_cycle_and_experiment_locks_property_settings(tmp_path, monkeypatch):
+    monkeypatch.delenv("RPPREFIX", raising=False)
+    app = QApplication.instance() or QApplication([])
+    settings = replace(ConfigManager.defaults(), data_directory=str(tmp_path / "experiments"))
+    session = SimulationSession(MockClient(SimulationConfig.load()))
+    settings_path = tmp_path / "refprop.json"
+    window = MainWindow(settings, session, settings_path)
+    try:
+        window.simulation_button.click()
+        window.nav.setCurrentRow(window.pages["thermo"])
+        window.property_service.result = analyze(session.measurements, None, False)
+        window.render()
+        assert window.thermo.table.rowCount() == 7
+        assert window.current_calculation().metrics["ratio"].value is not None
+
+        session.disconnect()
+        window.render()
+        assert window.thermo.table.rowCount() == 0
+        assert window.current_calculation() is None
+
+        window.recorder.start({"name": "locked"}, session)
+        window.settings_page.fluid.setCurrentText("R134a")
+        window.settings_page.apply(True)
+        assert window.property_service.config.fluid == "R744"
+        assert not settings_path.exists()
+        assert window.settings_page.message.text() == window.tr_key("property_locked")
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_circuit_measurements_follow_real_bindings_and_show_row_details(tmp_path):
+    from hp_atp.models.circuit_analysis import CircuitAnalysis, Formula, sensor_variable
+    from hp_atp.storage.circuit_layout import CircuitLayout, CircuitLibrary, CircuitNode, SavedCircuit, SensorBinding
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(ConfigManager.defaults(), SimulationSession(MockClient(SimulationConfig.load())),
+                        tmp_path / "refprop.json")
+    try:
+        template = CircuitLayout.template()
+        high = CircuitNode("gauge", "sensor", 15, 30, "Test gauge", SensorBinding(
+            "high", "logger", input_channel="CH1_1", input_unit="V", scale=1e6,
+        ))
+        low = CircuitNode("return", "sensor", 25, 40, "Return gauge", SensorBinding(
+            "low", "logger", input_channel="CH1_2", input_unit="MPa", scale=1e6,
+        ))
+        expression = sensor_variable(high.id) + " / " + sensor_variable(low.id)
+        selected = Formula("Pressure ratio", expression, "1", "ratio", True)
+        hidden = Formula("Hidden", expression, "1", "hidden")
+        analysis = CircuitAnalysis(formulas=(selected, hidden), displayed_metrics=("ratio",))
+        diagram = SavedCircuit("active", "Active", replace(template, nodes=(*template.nodes, high, low)), analysis)
+        window.circuit_store.save(CircuitLibrary((diagram,), diagram.id))
+        window.reload_circuit()
+        window.show()
+        app.processEvents()
+        home = window.home
+        assert home.row_ids == ["measurement:gauge", "measurement:return", "formula:ratio", "metric:ratio"]
+        assert window.channel_overview.model() is home.measurement_summary.model()
+        window.refresh()
+        assert home.table.source.item(0, 4).text() == "—"
+        window.simulation_button.click()
+        assert home.table.source.item(0, 4).text() == "—"
+        now = datetime.now(UTC)
+        window.circuit_readings.set_device_value("logger", "", "CH1_1", 2, "V", now, 30)
+        window.circuit_readings.set_device_value("logger", "", "CH1_2", 1, "MPa", now, 30)
+        window.refresh()
+        assert home.table.source.item(0, 4).text() == "2"
+        assert home.table.source.item(2, 4).text() == "2"
+        if window.property_service.pending:
+            window.property_service.pending[1].result(timeout=3)
+        window.property_service.last = float("-inf")
+        window.sample()
+        if window.property_service.pending:
+            window.property_service.pending[1].result(timeout=3)
+        window.sample()
+        assert home.table.source.item(3, 4).text() == "2"
+        summary = home.measurement_summary
+        details = summary.indexWidget(summary.model().index(0, 3))
+        assert details.width() >= details.sizeHint().width()
+        details.click()
+        content = home.detail_text.toPlainText()
+        assert "CH1_1" in content and "2 V" in content and "CH1_2" not in content
+        home.measurement_details.reject()
+        window.circuit_readings.clear_device_value("logger", "", "CH1_2")
+        window.refresh()
+        assert home.table.source.item(2, 4).text() == "—"
+        assert home.table.source.item(3, 4).text() == "—"
+        revised = replace(diagram, layout=replace(diagram.layout, nodes=(*template.nodes, replace(high, name="New gauge"))))
+        window.circuit_store.save(CircuitLibrary((revised,), revised.id))
+        window.check_circuit_file()
+        assert "measurement:return" not in home.row_ids
+        assert home.entries["measurement:gauge"][1] == "New gauge"
+    finally:
+        window.close()
+
+
+def test_protection_mode_isolates_inputs_commands_and_recording(tmp_path, monkeypatch):
+    from hp_atp.models.circuit_analysis import CircuitAnalysis, MonitorLimit
+    from hp_atp.storage.circuit_layout import CircuitLayout, CircuitLibrary, CircuitNode, SavedCircuit, SensorBinding
+
+    app = QApplication.instance() or QApplication([])
+    session = SimulationSession(MockClient(SimulationConfig.load()))
+    window = MainWindow(ConfigManager.defaults(), session, tmp_path / "refprop.json")
+    try:
+        layout = CircuitLayout.template()
+        roles = (("high", "Pa"), ("low", "Pa"), ("discharge", "K"))
+        nodes = tuple(CircuitNode(role, "sensor", index * 40, 30, role, SensorBinding(
+            role, "logger", input_channel=f"CH1_{index + 1}", input_unit=unit,
+        )) for index, (role, unit) in enumerate(roles))
+        rule = MonitorLimit("measurement:high", upper=session.config.high_pressure_pa, action="stop")
+        diagram = SavedCircuit("test", "Test", replace(layout, nodes=(*layout.nodes, *nodes)),
+                               CircuitAnalysis(monitor_limits=(rule,)))
+        window.circuit_store.save(CircuitLibrary((diagram,), diagram.id))
+        window.reload_circuit()
+        now = datetime.now(UTC)
+        for index, (_, unit) in enumerate(roles):
+            value = (session.config.high_pressure_pa * .5, session.config.low_pressure_pa * 1.5,
+                     session.config.discharge_temperature_k * .8)[index]
+            window.circuit_readings.set_device_value("logger", "", f"CH1_{index + 1}", value, unit, now, 30)
+        window.open_protection_test()
+        test, dialog = window.protection_test, window.test_dialog
+        assert test and dialog and session.state == SystemState.DISCONNECTED
+        monkeypatch.setattr(session.client, "set_running", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError()))
+        monkeypatch.setattr(window.recorder, "capture", lambda *args: (_ for _ in ()).throw(AssertionError()))
+        dialog.inputs.item(0, 2).setText(str(session.config.high_pressure_pa * 1.1))
+        dialog.inputs.item(1, 2).setText(str(session.config.low_pressure_pa * .5))
+        dialog.inputs.item(2, 2).setText(str(session.config.discharge_temperature_k * 1.1))
+        dialog.apply()
+        window.refresh()
+        assert {"high", "low", "hot"} <= test.active.keys()
+        assert not test.running
+        assert "measurement:high" in window.monitor_alarms
+        assert any(event["protection"] == "monitor:high" for event in test.events)
+        assert window.circuit_data.frame["high"].value_si != window.circuit_data.model.actual["high"].value_si
+        assert window.mode.text() == window.tr_key("test_mode")
+        window.perform(session.connect)
+        assert not session.connected
+        dialog.inputs.item(2, 2).setText("ERR")
+        dialog.apply()
+        dialog.link.setChecked(True)
+        window.refresh()
+        assert {"sensor", "stale"} <= test.active.keys()
+        dialog.restore_all()
+        window.refresh()
+        assert not test.active
+        assert not window.monitor_alarms
+        assert any(not event["triggered"] for event in test.events)
+        assert test.log_path.is_file()
+        monkeypatch.undo()
+        dialog.accept()
+        assert window.protection_test is None and not session.connected
+        assert window.circuit_data.frame == window.circuit_data.model.actual
+    finally:
+        monkeypatch.undo()
+        window.close()
+
+
+def test_plan_management_creates_edits_and_exports_while_disconnected(tmp_path, monkeypatch):
+    from datetime import date, datetime, timedelta
+
+    from openpyxl import load_workbook
+    from PySide6.QtCore import QDate
+    from PySide6.QtWidgets import QDateEdit, QDialog, QDialogButtonBox, QFileDialog, QLineEdit, QPlainTextEdit
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(ConfigManager.defaults(), SimulationSession(MockClient(SimulationConfig.load())),
+                        tmp_path / "refprop.json")
+    today = date.today()
+    tomorrow = today + timedelta(days=1)
+    week = today + timedelta(days=7)
+    target = tmp_path / "plans.xlsx"
+    try:
+        window.nav.setCurrentRow(window.pages["experiment"])
+        page = window.plans
+        assert today.isoformat() in page.today_label.text()
+        assert not window.session.connected
+
+        def enter_plan(name, start, end, notes=""):
+            def save(dialog):
+                dialog.findChild(QLineEdit).setText(name)
+                for field, value in zip(dialog.findChildren(QDateEdit), (start, end), strict=True):
+                    field.setDate(QDate(value.year, value.month, value.day))
+                dialog.findChild(QPlainTextEdit).setPlainText(notes)
+                dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Save).click()
+                assert dialog.result() == QDialog.DialogCode.Accepted
+                return dialog.result()
+            monkeypatch.setattr(QDialog, "exec", save)
+
+        enter_plan("Later", tomorrow, week)
+        page.edit(None)
+        enter_plan("Today", today, today, "=1+1")
+        page.edit(None)
+        assert [page.table.item(row, 0).text() for row in range(2)] == [
+            window.tr_key("plan_current"), window.tr_key("plan_upcoming"),
+        ]
+        assert page.selected_plan().name == "Today"
+
+        enter_plan("Today revised", today, tomorrow, "=1+1")
+        page.edit_button.click()
+        saved = type(page.store)(page.store.path).list()
+        assert [plan.name for plan in saved] == ["Today revised", "Later"]
+        monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_: (str(target), "Excel (*.xlsx)"))
+        page.export_button.click()
+
+        workbook = load_workbook(target)
+        try:
+            sheet = workbook.active
+            assert sheet.max_row == 3
+            assert sheet["B2"].value == "Today revised"
+            assert sheet["C2"].value == datetime.combine(today, datetime.min.time())
+            assert sheet["D2"].value.date() == tomorrow
+            assert (sheet["E2"].value, sheet["E2"].data_type) == ("=1+1", "s")
+        finally:
+            workbook.close()
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_storage_settings_can_restore_defaults(tmp_path):
+    from hp_atp.gui.settings_hub import StorageSettings
+
+    app = QApplication.instance() or QApplication([])
+    manager = ConfigManager(tmp_path / "settings.json")
+    custom = replace(manager.defaults(), data_directory="custom-data")
+    manager.save(custom)
+    page = StorageSettings(lambda key: key, manager, manager.load())
+    try:
+        page.data.setText("another-data")
+        page.restore.click()
+        assert manager.load() == manager.defaults()
+        assert page.data.text() == manager.defaults().data_directory
+        assert page.feedback.text() == "settings_restored"
+    finally:
+        page.deleteLater()
+        app.processEvents()
+
+
+def test_experiment_metadata_follows_active_refrigerant(tmp_path):
+    from hp_atp.thermodynamics.config import PropertyConfig
+
+    app = QApplication.instance() or QApplication([])
+    settings = replace(ConfigManager.defaults(), data_directory=str(tmp_path / "experiments"))
+    window = MainWindow(settings, SimulationSession(MockClient(SimulationConfig.load())),
+                        tmp_path / "refprop.json")
+    try:
+        pending = window.property_service.pending
+        if pending is not None:
+            pending[1].result(timeout=2)
+        window.refresh()
+        window.simulation_button.click()
+        window.property_service.config = replace(PropertyConfig(), fluid="R134a")
+        window.experiment.update_controls()
+        assert window.experiment.fields["fluid"].text() == "R134a"
+        window.experiment.fields["name"].setText("fluid sync")
+        window.experiment.controls["record_start"].click()
+        assert window.recorder.state == "recording"
+        window.experiment.controls["record_stop"].click()
+        metadata = json.loads(
+            (window.recorder.history()[0] / "metadata.json").read_text(encoding="utf-8")
+        )
+        assert metadata["fluid"] == "R134a"
+        assert metadata["calculation_settings"]["refrigerant"] == "R134a"
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_link_loss_stops_an_active_recording(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    settings = replace(ConfigManager.defaults(), data_directory=str(tmp_path / "experiments"))
+    session = SimulationSession(MockClient(SimulationConfig.load()))
+    window = MainWindow(settings, session, tmp_path / "refprop.json")
+    try:
+        window.simulation_button.click()
+        window.experiment.fields["name"].setText("link loss")
+        window.experiment.controls["record_start"].click()
+        assert window.recorder.state == "recording"
+        session.client.connected = False
+        window.sample()
+        assert window.recorder.state == "idle"
+        assert window.experiment.message.text() == window.tr_key("recording_stopped_connection")
+        assert len(window.recorder.history()) == 1
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_home_card_layout_stacking_and_fan_airflow(tmp_path):
+    from hp_atp.models.circuit_analysis import Formula
+
+    app = QApplication.instance() or QApplication([])
+    session = SimulationSession(MockClient(SimulationConfig.load()))
+    window = MainWindow(ConfigManager.defaults(), session, tmp_path / "refprop.json")
+    try:
+        home = window.home
+        assert tuple(home.actuator_cards) == ("compressor", "eev", "sa_fan", "ea_fan")
+        assert home.actuator_cards["sa_fan"].flow.text().endswith("—")
+        home.actuator_order = ("ea_fan", "sa_fan", "eev", "compressor")
+        home.section_order = ("ph", "trend", "actuators", "measurements")
+        home.stacked = True
+        home.apply_layout()
+        assert home.actuator_row.itemAt(0).widget() is home.actuator_cards["ea_fan"]
+        assert home.workspace.itemAt(1).widget() is home.charts
+        assert home.charts.count() == 2
+        home.show_trend()
+        assert home.charts.currentWidget() is window.trend
+        home.stacked = False
+        home.apply_layout()
+        assert home.workspace.itemAt(1).widget() is home.sections["ph"]
+        assert window.trend.parentWidget() is home.sections["trend"]
+        home.airflow_formulas["sa_fan"] = Formula("SA", "rpm / 2", "m³/h")
+        home.update_actuators({"sa_fan": 500, "ea_fan": 300}, manual=False, enabled=False)
+        assert home.actuator_cards["sa_fan"].flow.text().endswith("250 m³/h")
+        assert home.actuator_cards["ea_fan"].flow.text().endswith("—")
+        home.update_actuators({}, manual=True, enabled=False)
+        assert home.actuator_cards["sa_fan"].flow.text().endswith("—")
+    finally:
+        window.close()

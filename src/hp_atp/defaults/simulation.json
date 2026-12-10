@@ -1,0 +1,18 @@
+{
+  "seed": 744,
+  "sample_ms": 500,
+  "interval_s": 5,
+  "execution_delay_s": 0.8,
+  "timeout_s": 3,
+  "stale_after_s": 3,
+  "high_pressure_pa": 10500000,
+  "low_pressure_pa": 1800000,
+  "discharge_temperature_k": 393.15,
+  "actuators": {
+    "compressor": {"min": 0, "max": 90, "initial": 40, "step": 1, "rate": 8, "unit": "Hz"},
+    "eev": {"min": 0, "max": 500, "initial": 250, "step": 5, "rate": 50, "unit": "pulse"},
+    "sa_fan": {"min": 0, "max": 1800, "initial": 900, "step": 50, "rate": 300, "unit": "rpm"},
+    "ea_fan": {"min": 0, "max": 1800, "initial": 900, "step": 50, "rate": 300, "unit": "rpm"},
+    "relay": {"min": 0, "max": 1, "initial": 1, "step": 1, "rate": 0, "unit": ""}
+  }
+}

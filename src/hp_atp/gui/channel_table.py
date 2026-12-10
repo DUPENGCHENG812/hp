@@ -1,0 +1,135 @@
+"""Sortable channel presentation with stable source rows and selection."""
+
+from PySide6.QtCore import QSortFilterProxyModel, Qt
+from PySide6.QtGui import QColor, QStandardItem, QStandardItemModel
+from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QTableView
+
+from hp_atp.gui import theme
+from hp_atp.gui.components import change_display, configure_table
+
+SORT_VALUE = Qt.ItemDataRole.UserRole + 1
+VALUE_WITH_UNIT = SORT_VALUE + 1
+CHANGE_RATE = SORT_VALUE + 2
+NUMBER_COLUMNS = (3, 4)
+
+
+class ChannelSummaryModel(QSortFilterProxyModel):
+    action_column = 3
+
+    def __init__(self, tr, parent=None) -> None:
+        super().__init__(parent)
+        self.value_header = tr("measurement_value")
+        self.change_header = tr("measurement_change")
+
+    def filterAcceptsColumn(self, source_column, source_parent) -> bool:
+        return source_column in (1, 4, 5, 6)
+
+    def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
+        if orientation == Qt.Orientation.Horizontal and section == self.action_column:
+            return None
+        if orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.DisplayRole:
+            if section == 1:
+                return self.value_header
+            if section == 2:
+                return self.change_header
+        return super().headerData(section, orientation, role)
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        column = index.column()
+        if column == self.action_column:
+            return None
+        if column == 1 and role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ToolTipRole):
+            return super().data(index, VALUE_WITH_UNIT)
+        if column == 2:
+            if role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ForegroundRole):
+                text, color = change_display(super().data(index, CHANGE_RATE))
+                return text if role == Qt.ItemDataRole.DisplayRole else QColor(color)
+            if role == Qt.ItemDataRole.TextAlignmentRole:
+                return Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        return super().data(index, role)
+
+
+class ChannelTable(QTableView):
+    columns = ("row_number", "channel", "data_kind", "raw_reading", "current_value", "unit", "status")
+
+    def __init__(self, tr) -> None:
+        super().__init__()
+        self.source = QStandardItemModel(self)
+        self.source.setHorizontalHeaderLabels([tr(key) for key in self.columns])
+        self.proxy = QSortFilterProxyModel(self)
+        self.proxy.setSourceModel(self.source)
+        self.proxy.setSortRole(SORT_VALUE)
+        self.proxy.setFilterCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        self.proxy.setSortCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        self.proxy.setFilterKeyColumn(-1)
+        self.proxy.setDynamicSortFilter(False)
+        self.setModel(self.proxy)
+        configure_table(self)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.setWordWrap(False)
+        self.setSortingEnabled(True)
+        header = self.horizontalHeader()
+        header.setSortIndicatorClearable(True)
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        for column, width in enumerate((44, 140, 82, 125, 88, 73, 140)):
+            self.setColumnWidth(column, width)
+        self.restore_order()
+
+    def restore_order(self) -> None:
+        self.sortByColumn(-1, Qt.SortOrder.AscendingOrder)
+
+    def set_filter(self, text: str) -> None:
+        self.proxy.setFilterFixedString(text.strip())
+
+    def selected_source_rows(self) -> list[int]:
+        return [self.proxy.mapToSource(row).row() for row in self.selectionModel().selectedRows()]
+
+    def current_source_row(self) -> int:
+        return self.proxy.mapToSource(self.currentIndex()).row()
+
+    def select_source_row(self, row: int) -> None:
+        index = self.proxy.mapFromSource(self.source.index(row, 0))
+        if index.isValid():
+            self.selectRow(index.row())
+
+    def set_rows(self, rows: list[tuple[str, str]]) -> None:
+        self.source.removeRows(0, self.source.rowCount())
+        numeric_font = theme.number_font()
+        for row, (name, kind) in enumerate(rows, 1):
+            items = [QStandardItem(value) for value in (str(row), name, kind, "", "", "", "")]
+            for item in items:
+                item.setData(item.text(), SORT_VALUE)
+            items[1].setToolTip(name)
+            items[0].setData(row, SORT_VALUE)
+            items[0].setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            for column in NUMBER_COLUMNS:
+                items[column].setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                items[column].setFont(numeric_font)
+            self.source.appendRow(items)
+
+    def update_reading(self, row: int, raw: str, current: str, unit: str, status: str, tone: str,
+                       rate: float | None = None) -> None:
+        for column, value in enumerate((raw, current, unit, status), 3):
+            item = self.source.item(row, column)
+            if item.text() != value:
+                item.setText(value)
+                sort_value = value
+                if column in NUMBER_COLUMNS:
+                    sort_value = float("-inf") if value in ("", "—", "N/A") else float(value.split()[0])
+                item.setData(sort_value, SORT_VALUE)
+        combined = f"{current} {unit}".strip()
+        if self.source.item(row, 4).data(VALUE_WITH_UNIT) != combined:
+            self.source.item(row, 4).setData(combined, VALUE_WITH_UNIT)
+        if self.source.item(row, 5).data(CHANGE_RATE) != rate:
+            self.source.item(row, 5).setData(rate, CHANGE_RATE)
+        indicator = self.source.item(row, 6)
+        color = QColor(theme.TONES[tone][0])
+        if indicator.foreground().color() != color:
+            indicator.setForeground(color)
+        for column in (4, 6):
+            item = self.source.item(row, column)
+            if item.toolTip() != status:
+                item.setToolTip(status)
+        raw_item = self.source.item(row, 3)
+        if raw_item.toolTip() != raw:
+            raw_item.setToolTip(raw)

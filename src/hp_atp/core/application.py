@@ -1,0 +1,128 @@
+"""Compose the simulated desktop application and lifecycle logging."""
+
+import argparse
+from importlib.resources import files
+import logging
+import os
+import sys
+from pathlib import Path
+
+from hp_atp import APP_NAME
+from hp_atp.core.config_manager import ConfigError, ConfigManager, backup_invalid_file
+from hp_atp.core.log_manager import create_log_handler
+from hp_atp.core.state_machine import StateMachine
+from hp_atp.simulation.config import SimulationConfig
+
+
+def _offer_config_reset(path: Path, error: Exception) -> bool:
+    """Offer a GUI recovery path when the user settings file is invalid."""
+    try:
+        from PySide6.QtWidgets import QApplication, QMessageBox
+    except ImportError:
+        return False
+    try:
+        if QApplication.instance() is None:
+            QApplication([])
+        box = QMessageBox()
+        box.setIcon(QMessageBox.Icon.Critical)
+        box.setWindowTitle(APP_NAME)
+        box.setText("HP-ATP configuration could not be loaded.")
+        box.setInformativeText(f"{path}\n\n{error}")
+        reset = box.addButton("Restore defaults and exit", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("Exit", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is not reset:
+            return False
+        backup_invalid_file(path)
+        ConfigManager(path).restore_defaults()
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return True
+
+
+def main() -> int:
+    if getattr(sys, "frozen", False) and os.name == "nt":
+        # Resolve relative runtime paths against the user's release data directory.
+        user_data = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "ThermLab"
+        user_data.mkdir(parents=True, exist_ok=True)
+        os.chdir(user_data)
+    parser = argparse.ArgumentParser(description="HP-ATP v0.1")
+    parser.add_argument("--config", type=Path, default=Path("runtime/settings.json"))
+    parser.add_argument("--check", action="store_true", help="Run the headless startup check")
+    parser.add_argument("--logger-debug", action="store_true", help="Open only the LR8450 debugger")
+    parser.add_argument("--reset-config", action="store_true", help="Restore default settings and exit")
+    parser.add_argument("--simulation-config", type=Path, default=Path("runtime/simulation.json"))
+    args = parser.parse_args()
+    config_manager = ConfigManager(args.config)
+    if args.reset_config:
+        try:
+            backup_invalid_file(args.config)
+            config_manager.restore_defaults()
+        except (ConfigError, OSError) as exc:
+            print(f"HP-ATP: {exc}", file=sys.stderr)
+            return 1
+        print(f"HP-ATP: default settings written to {args.config}")
+        return 0
+    try:
+        settings = config_manager.load()
+        handler = create_log_handler(settings.logging, Path.cwd())
+    except (ConfigError, OSError, ValueError) as exc:
+        print(f"HP-ATP: {exc}", file=sys.stderr)
+        if not args.check and _offer_config_reset(args.config, exc):
+            print("HP-ATP: default settings restored; restart the application.", file=sys.stderr)
+        return 1
+
+    logger = logging.getLogger("hp_atp")
+    logger.setLevel(settings.logging.level_number)
+    logger.addHandler(handler)
+    try:
+        logger.info("HP-ATP v0.1 startup")
+        config = None if args.logger_debug and not args.check else SimulationConfig.load(args.simulation_config)
+        if args.check:
+            print(f"HP-ATP v0.1 | {settings.mode} | {StateMachine().state}")
+            return 0
+        from PySide6.QtCore import QLibraryInfo, QLocale, QTimer, QTranslator
+        from PySide6.QtGui import QIcon, QPixmap
+        from PySide6.QtWidgets import QApplication
+
+        from hp_atp.communication.mock_client import MockClient
+        from hp_atp.core.simulation_session import SimulationSession
+        from hp_atp.gui.main_window import MainWindow
+        app = QApplication([sys.argv[0]])
+        app.setApplicationName(APP_NAME)
+        icon = QPixmap()
+        icon.loadFromData(files("hp_atp").joinpath("assets", "thermolab.png").read_bytes())
+        app.setWindowIcon(QIcon(icon))
+        locale = QLocale({"zh": "zh_CN", "ja": "ja_JP", "en": "en_US"}[settings.language])
+        QLocale.setDefault(locale)
+        translator = QTranslator(app)
+        if translator.load(locale, "qtbase", "_", QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)):
+            app.installTranslator(translator)
+        if args.logger_debug:
+            import json
+
+            from hp_atp.communication.profiles import ConnectionProfileStore
+            from hp_atp.gui import theme
+            from hp_atp.gui.logger_debug import LoggerDebug
+            from hp_atp.storage.circuit_layout import CircuitStore
+
+            labels = json.loads(files("hp_atp").joinpath("locales", f"{settings.language}.json").read_text(encoding="utf-8"))
+            app.setStyle("Fusion")
+            app.setPalette(theme.light_palette())
+            app.setStyleSheet(theme.stylesheet(settings.language))
+            dialog = LoggerDebug(lambda key: labels.get(key, key), ConnectionProfileStore(Path("runtime/connections.json")),
+                                 CircuitStore(Path("runtime/circuits.json")))
+            dialog.show()
+            return app.exec()
+        window = MainWindow(settings, SimulationSession(MockClient(config)), config_manager=config_manager)
+        window.show()
+        QTimer.singleShot(0, window.open_startup_circuit)
+        return app.exec()
+    except (ImportError, OSError, ValueError, TypeError, KeyError) as exc:
+        logger.exception("HP-ATP startup failed")
+        print(f"HP-ATP: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        logger.info("HP-ATP shutdown")
+        logger.removeHandler(handler)
+        handler.close()
