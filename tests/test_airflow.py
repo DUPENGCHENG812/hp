@@ -85,10 +85,10 @@ def test_old_independent_airflow_definitions_do_not_return_as_live_channels(tmp_
     path = tmp_path / "measurements.json"
     registry = MeasurementRegistry(path, load_channels(), str)
     registry.load()
-    doc = json.loads(path.read_text())
+    doc = json.loads(path.read_text(encoding="utf-8"))
     for key in RETIRED_AIRFLOW_CHANNELS:
         doc["items"].append({"id": key, "name": key, "unit": "m³/s", "binding": {"display_channel": key}})
-    path.write_text(json.dumps(doc))
+    path.write_text(json.dumps(doc), encoding="utf-8")
     registry.load()
     assert set(item.id for item in registry.items).isdisjoint(RETIRED_AIRFLOW_CHANNELS)
     assert {"sa_fan_airflow", "ea_fan_airflow"}.issubset(item.id for item in registry.items)

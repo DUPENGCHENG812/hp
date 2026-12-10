@@ -118,7 +118,11 @@ def main() -> int:
         window = MainWindow(settings, SimulationSession(MockClient(config)), config_manager=config_manager)
         window.show()
         if args.smoke_test:
-            QTimer.singleShot(200, lambda: app.exit(0 if window.isVisible() else 1))
+            def finish_smoke_test():
+                if not window.isVisible() or not window.close():
+                    app.exit(1)
+
+            QTimer.singleShot(200, finish_smoke_test)
         return app.exec()
     except (ImportError, OSError, ValueError, TypeError, KeyError) as exc:
         logger.exception("HP-ATP startup failed")

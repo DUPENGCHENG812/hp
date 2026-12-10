@@ -103,10 +103,10 @@ def test_import_and_editor_reject_duplicate_control_roles_atomically(tmp_path):
     bad_map = {**registry.control_inputs, "low": "high"}
     with pytest.raises(ConfigError, match="role_duplicate"):
         registry.replace_items(registry.items, bad_map)
-    document = json.loads(registry.path.read_text())
+    document = json.loads(registry.path.read_text(encoding="utf-8"))
     document["control_inputs"] = bad_map
     invalid = tmp_path / "invalid.json"
-    invalid.write_text(json.dumps(document))
+    invalid.write_text(json.dumps(document), encoding="utf-8")
     with pytest.raises(ConfigError, match="role_duplicate"):
         registry.read(invalid)
     assert registry.control_inputs["low"] == "low"

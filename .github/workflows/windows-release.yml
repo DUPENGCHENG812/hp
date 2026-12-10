@@ -9,6 +9,8 @@ on:
       - 'scripts/**'
       - 'packaging/**'
       - 'pyproject.toml'
+      - 'src/hp_atp/core/application.py'
+      - 'tests/**'
     tags: ['v*']
 
 permissions:
