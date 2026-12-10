@@ -9,7 +9,7 @@ from time import monotonic
 from hp_atp.thermodynamics.config import PropertyConfig
 from hp_atp.acquisition.circuit_readings import flash_points
 from hp_atp.thermodynamics.cycle import analyze
-from hp_atp.thermodynamics.ph_diagram import build_diagram
+from hp_atp.thermodynamics.ph_diagram import diagram_steps
 from hp_atp.thermodynamics.refprop_backend import RefpropBackend
 
 logger = logging.getLogger(__name__)
@@ -23,12 +23,14 @@ class PropertyService:
         self.cancel = Event()
         self.backend = None
         self.diagram_cache = None
+        self.diagram_progress = None
         self.pending = None
         self.settings_request: tuple[str, PropertyConfig] | None = None
         self.result = self.diagram = None
         self.circuit_states = ({}, None)
         self.circuit_result = None
         self.diagram_requested = False
+        self._last_job = None
         self.diagram_error = ""
         self.status = "REFPROP pending"
         self.test_status = ""
@@ -93,6 +95,7 @@ class PropertyService:
     def _connect(self, config: PropertyConfig):
         self.backend, status = self._open(config)
         self.diagram_cache = None
+        self.diagram_progress = None
         return status, self.backend.version if self.backend else None
 
     def _test(self, draft: PropertyConfig, active: PropertyConfig):
@@ -110,9 +113,18 @@ class PropertyService:
         return f"REFPROP test · {test_status}", failure
 
     def _plot(self):
-        if self.backend and self.diagram_cache is None:
-            self.diagram_cache = build_diagram(self.backend, self.cancel)
-        return self.diagram_cache
+        if self.backend is None or self.diagram_cache is not None:
+            return self.diagram_cache
+        if self.diagram_progress is None:
+            self.diagram_progress = diagram_steps(self.backend, self.cancel)
+        for _ in range(16):
+            try:
+                next(self.diagram_progress)
+            except StopIteration as end:
+                self.diagram_cache = end.value
+                self.diagram_progress = None
+                return end.value
+        return None
 
     def _analyze(self, readings, running, approach, flash):
         result = analyze(readings, self.backend, running, approach, flash_state=flash)
@@ -141,6 +153,7 @@ class PropertyService:
             kind, future = self.pending
             if not future.done():
                 return
+            self._last_job = kind
             self.pending = None
             try:
                 value = future.result()
@@ -167,9 +180,10 @@ class PropertyService:
                         self.result = self.diagram = None
         if self.settings_request is not None:
             self._submit_settings()
-        elif want_diagram and self.version is not None and not self.diagram_requested and self.last != float("-inf"):
-            # Allow one live result, then give this one-time task a turn even
-            # when the next cycle is already due.
+        elif (want_diagram and self.version is not None and self.diagram is None and not self.diagram_error
+              and self.last != float("-inf")
+              and (self._last_job != "diagram" or now - self.last < self.config.period_s)):
+            # Interleave bounded chart slices with due live calculations on the same DLL worker.
             self.diagram_requested = True
             self.pending = ("diagram", self.executor.submit(self._plot))
         elif now - self.last >= self.config.period_s:

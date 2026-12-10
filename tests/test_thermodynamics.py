@@ -109,20 +109,23 @@ def test_native_r744_reference_states():
 def test_property_worker_schedules_diagram_at_short_period(monkeypatch):
     from hp_atp.thermodynamics import service
 
-    clock = iter((0.0, 0.5, 1.0))
-    monkeypatch.setattr(service, "monotonic", lambda: next(clock))
+    now = [0.]
+    monkeypatch.setattr(service, "monotonic", lambda: now[0])
     worker = service.PropertyService(PropertyConfig(period_s=0.1), factory=lambda _: FixtureProperties())
     try:
-        worker.pending[1].result(timeout=2)
-        worker.update(samples(), running=True, want_diagram=True)
-        assert worker.pending[0] == "cycle"
-        worker.pending[1].result(timeout=2)
-        worker.update(samples(), running=True, want_diagram=True)
-        assert worker.pending[0] == "diagram"
-        worker.pending[1].result(timeout=2)
-        worker.update(samples(), running=True, want_diagram=True)
-        assert worker.diagram is not None
-        assert worker.pending[0] == "cycle"
+        jobs = []
+        frame = samples()
+        for _ in range(100):
+            if worker.pending:
+                jobs.append(worker.pending[0])
+                worker.pending[1].result(timeout=2)
+            worker.update(frame, running=True, want_diagram=True)
+            now[0] += .5
+            if worker.diagram:
+                break
+        assert worker.diagram == build_diagram(FixtureProperties(), Event())
+        assert jobs[:5] == ["config", "cycle", "diagram", "cycle", "diagram"]
+        assert jobs.count("cycle") >= jobs.count("diagram")
     finally:
         worker.close()
 
