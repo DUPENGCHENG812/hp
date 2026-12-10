@@ -213,3 +213,13 @@ def test_formula_dependencies_can_use_measured_and_defined_values():
     result = evaluated_formulas(config, {"sensor": sensor}, {}, cycle=cycle)
     assert result == {"first": (6, stamp), "second": (7, stamp)}
     assert evaluated_formulas(config, {}, {}, cycle=cycle) == {"first": (None, None), "second": (None, None)}
+
+
+def test_comparison_keeps_only_current_time_window_and_predecessor():
+    service = CircuitReadings(load_channels())
+    start = datetime.now(UTC)
+    for index in range(3600):
+        result = service.comparison("p", float(100 + index), start + timedelta(seconds=index), 60)
+        if index >= 60:
+            assert result == pytest.approx(6000 / (100 + index - 60))
+    assert len(service.history["p"]) == 61

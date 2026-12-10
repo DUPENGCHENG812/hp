@@ -173,9 +173,13 @@ class CircuitReadings:
         samples = self.history.setdefault(key, deque(maxlen=10_000))
         if not samples or when > samples[-1][0]:
             samples.append((when, value))
+        target = when - timedelta(seconds=seconds)
+        # Keep the most recent predecessor of the target and newer samples.
+        # Older entries cannot contribute to the currently configured window.
+        while len(samples) > 1 and samples[1][0] <= target:
+            samples.popleft()
         if value is None:
             return None
-        target = when - timedelta(seconds=seconds)
         index = bisect_right(samples, target, key=itemgetter(0)) - 1
         if index < 0:
             return None
