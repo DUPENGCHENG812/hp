@@ -15,6 +15,7 @@ class CircuitLogger:
         self.worker = None
         self.targets = ()
         self.revision = -1
+        self.latest = {}
 
     def configure(self, diagram):
         self.cancel()
@@ -38,7 +39,10 @@ class CircuitLogger:
                                         min(lifetime, previous.expires_in), critical or previous.critical))
         self.targets = tuple(target for address, target in targets.items() if address not in invalid)
         try:
-            self.profile = self.store.load().logger
+            profiles = self.store.load()
+            self.profile = profiles.logger
+            if hasattr(profiles, "boards"):
+                self.manager.configure_passive(profiles)
         except ConfigError:
             self.profile = None
         configured = self.profile and self.profile.host and self.profile.port and self.profile.transport == "tcp"
@@ -57,6 +61,7 @@ class CircuitLogger:
             self.worker.close()
             self.worker = None
         self.readings.clear_source("logger")
+        self.latest.clear()
         self.revision = -1
 
     def poll(self):
@@ -66,6 +71,9 @@ class CircuitLogger:
             return
         self.revision = snapshot.revision
         for address, sample in snapshot.values:
+            if self.latest.get(address) == sample:
+                continue
+            self.latest[address] = sample
             if sample.reason:
                 self.readings.clear_device_value("logger", "", address, sample.reason)
             else:

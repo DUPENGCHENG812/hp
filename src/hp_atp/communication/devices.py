@@ -51,6 +51,17 @@ class DeviceManager:
         with self._lock:
             self._devices[key] = snapshot
 
+    def configure_passive(self, profiles):
+        """Register planned endpoints without treating a profile as a live link."""
+        endpoints = {f"board:{board.identifier}": bool(board.port) for board in profiles.boards}
+        endpoints["meter"] = bool(profiles.meter.host and profiles.meter.port or profiles.meter.resource)
+        with self._lock:
+            for key in tuple(self._devices):
+                if key.startswith("board:") and key not in endpoints:
+                    del self._devices[key]
+            for key, configured in endpoints.items():
+                self._devices[key] = DeviceSnapshot(LinkState.DISCONNECTED if configured else LinkState.UNCONFIGURED, 0)
+
     def snapshot(self, key: str) -> DeviceSnapshot:
         with self._lock:
             return self._devices.get(key, DeviceSnapshot(LinkState.UNCONFIGURED, 0))
