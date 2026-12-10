@@ -97,7 +97,7 @@ class ExperimentPage(QWidget):
         self.controls["record_stop"].setEnabled(state != "idle")
 
     def can_start(self):
-        if self.test_active():
+        if self.test_active() or getattr(self.recorder, "finalizing", None):
             return False
         if self.run_mode is not None and self.run_mode() == "Simulation" and not self.session.connected:
             return False

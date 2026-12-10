@@ -62,6 +62,12 @@ class ProtectionTestDialog(QDialog):
                 self.message.setText(str(exc))
 
         def clear_test():
+            if parent.engine:
+                try:
+                    parent.engine.invoke("test_input", "stop_control")
+                except ValueError as exc:
+                    self.message.setText(str(exc))
+                return
             controller = parent.test_automatic
             if controller and controller.state not in ("Standby", "Fault"):
                 controller.stop()

@@ -115,7 +115,7 @@ def main() -> int:
                                  CircuitStore(Path("runtime/circuits.json")))
             dialog.show()
             return app.exec()
-        window = MainWindow(settings, SimulationSession(MockClient(config)), config_manager=config_manager)
+        window = MainWindow(settings, SimulationSession(MockClient(config)), config_manager=config_manager, background=True)
         window.show()
         if args.smoke_test:
             def finish_smoke_test():
