@@ -171,3 +171,89 @@ def test_slow_csv_drain_and_write_failure_do_not_block_runtime_protection(tmp_pa
     finally:
         release.set()
         window.close()
+
+
+def test_queued_pre_fault_setpoints_are_discarded_before_the_next_action():
+    from threading import Event
+
+    from hp_atp.core.runtime_thread import RuntimeThread
+
+    entered, release = Event(), Event()
+
+    class Model:
+        state = SystemState.RUNNING
+
+        def snapshot(self):
+            return {"session": {"state": self.state}, "observed_at": None}
+
+        def step(self):
+            pass
+
+        def trip(self):
+            entered.set()
+            assert release.wait(2)
+            self.state = SystemState.FAULT
+
+        def setpoint(self):
+            pytest.fail("Pre-fault setpoint must never run")
+
+        def close(self):
+            pass
+
+    engine = RuntimeThread(Model(), .05)
+    try:
+        trip = engine.submit("trip")
+        assert entered.wait(1)
+        stale = engine.submit("setpoint")
+        release.set()
+        trip.result(timeout=2)
+        assert stale.cancelled()
+    finally:
+        release.set()
+        engine.close()
+
+
+def test_ack_timeout_clears_pending_commands_without_restarting_after_reset(tmp_path):
+    _app = QApplication.instance() or QApplication([])
+    config = replace(SimulationConfig.load(), sample_ms=100, execution_delay_s=.05, timeout_s=.35)
+    window = MainWindow(ConfigManager.defaults(), SimulationSession(MockClient(config)),
+                        tmp_path / "refprop.json", background=True)
+    engine = window.engine
+    try:
+        window.toggle_simulation()
+        engine.invoke("control_action", "start", "manual")
+        engine.invoke("inject", "ack")
+        engine.invoke("setpoint", "compressor", 30.)
+        deadline = monotonic() + 2
+        while not engine.snapshot["session"]["alarm"] and monotonic() < deadline:
+            sleep(.01)
+        state = engine.snapshot["session"]
+        assert state["alarm"] == "command_timeout"
+        assert state["queued"] == 0 and not state["active_request"]
+        engine.invoke("inject", None)
+        engine.invoke("control_action", "reset", "manual")
+        sleep(.2)
+        assert engine.snapshot["session"]["state"] == SystemState.IDLE
+        assert not engine.snapshot["session"]["dispatched"]
+    finally:
+        window.close()
+
+
+def test_diagnostic_export_includes_devices_and_runtime_queues(tmp_path, monkeypatch):
+    import json
+
+    from PySide6.QtWidgets import QFileDialog
+
+    _app = QApplication.instance() or QApplication([])
+    window = MainWindow(ConfigManager.defaults(), SimulationSession(MockClient(SimulationConfig.load())),
+                        tmp_path / "refprop.json", background=True)
+    try:
+        output = tmp_path / "diagnostics.json"
+        monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_: (str(output), "JSON"))
+        window.diagnostic_panel.export()
+        report = json.loads(output.read_text(encoding="utf-8"))
+        assert report["runtime"]["queue"] >= 0
+        assert report["runtime"]["devices"]["Simulation"]["state"] == "disconnected"
+        assert report["runtime"]["devices"]["LR8450"]["state"] == "unconfigured"
+    finally:
+        window.close()

@@ -3,7 +3,9 @@
 from collections import deque
 from concurrent.futures import CancelledError, Future
 from threading import Condition, Thread
-from time import monotonic
+from time import perf_counter as monotonic
+
+from hp_atp.core.state_machine import SystemState
 
 
 class RuntimeThread:
@@ -62,9 +64,25 @@ class RuntimeThread:
             self._events.clear()
             return events
 
+    def _cancel_control_requests(self):
+        keep = deque()
+        for request in self._requests:
+            future, operation, *_ = request
+            if operation in ("setpoint", "control_action"):
+                future.cancel()
+            else:
+                keep.append(request)
+        self._requests = keep
+
     def _publish(self, *, event=False):
         snapshot = self.model.snapshot()
         with self._condition:
+            old_state = self._snapshot.get("session", {}).get("state")
+            state = snapshot.get("session", {}).get("state")
+            if self._snapshot.get("epoch") != snapshot.get("epoch") or (
+                old_state != state and state in (SystemState.FAULT, SystemState.EMERGENCY_STOP)
+            ):
+                self._cancel_control_requests()
             self._snapshot = snapshot
             if event and snapshot["observed_at"] is not None:
                 if len(self._events) == self._events.maxlen:
