@@ -5,6 +5,7 @@ import json
 from math import isfinite
 from types import SimpleNamespace
 
+from hp_atp.acquisition.airflow import AIRFLOW_CHANNELS, OUTPUT_UNIT, SI_UNIT
 from hp_atp.core.config_manager import ConfigError, write_json
 from hp_atp.core.control_inputs import CONTROL_UNITS, DEFAULT_CONTROL_INPUTS
 from hp_atp.models.circuit_analysis import CircuitAnalysis, SENSOR_UNITS
@@ -47,6 +48,11 @@ class MeasurementRegistry:
                             group=translate("home_actuators"))
             for key, spec in (actuators or {}).items()
             for prefix, label in (("set", "setpoint"), ("sent", "command"), ("fb", "feedback"))
+        )
+        self.defaults += tuple(
+            MeasurementItem(key, translate(key), SI_UNIT, SensorBinding(display_channel=key),
+                            group=translate("home_actuators"), display_unit=OUTPUT_UNIT, kind="fan_airflow")
+            for key in AIRFLOW_CHANNELS.values()
         )
         self.control_inputs = DEFAULT_CONTROL_INPUTS.copy()
         self.items = self.defaults
@@ -100,9 +106,9 @@ class MeasurementRegistry:
                 items += tuple(item for item in self.defaults if item.id not in ids)
             else:
                 mapping = document["control_inputs"]
-            if upgrade:
-                ids = {item.id for item in items}
-                items += tuple(item for item in self.defaults if item.id not in ids)
+            ids = {item.id for item in items}
+            items += tuple(item for item in self.defaults if item.id not in ids
+                           and (upgrade or item.id in AIRFLOW_CHANNELS.values()))
             self.replace_items(items, mapping)
         except (KeyError, TypeError, AttributeError) as exc:
             raise ConfigError("circuit_invalid") from exc
@@ -161,6 +167,10 @@ class MeasurementRegistry:
                 or not 0.1 <= item.period <= 3600):
             raise ConfigError("circuit_invalid")
         binding = item.binding
+        if item.id in AIRFLOW_CHANNELS.values() and (
+            item.unit != SI_UNIT or binding.source or binding.display_channel != item.id
+        ):
+            raise ConfigError("airflow_derived_only")
         if item.display_unit and UNITS.get(item.display_unit, (item.display_unit,))[0] != item.unit:
             raise ConfigError("analysis_units_invalid")
         if binding.source:

@@ -1,23 +1,27 @@
 from concurrent.futures import ThreadPoolExecutor
 from csv import Error as CSVError
+from dataclasses import asdict
 from datetime import datetime
-from math import isfinite
+import json
+from math import isfinite, log10
 from pathlib import Path
 from threading import Event
 from time import monotonic
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QEvent, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QSettings, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QApplication, QColorDialog, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QGridLayout,
-    QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QPushButton,
+    QApplication, QColorDialog, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
+    QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMenu, QPushButton,
     QSizePolicy, QToolButton, QVBoxLayout, QWidget,
 )
 from pyqtgraph.exporters import ImageExporter
 
 from hp_atp.acquisition.trend_buffer import TrendBuffer, read_history
 from hp_atp.gui import theme
+from hp_atp.gui.trend_axes import AxisDialog, AxisSpec, axis_layout, convert_value, units_compatible
 
 
 class TrendChart(pg.GraphicsLayoutWidget):
@@ -34,6 +38,7 @@ class TrendChart(pg.GraphicsLayoutWidget):
         if compact:
             self.ci.setContentsMargins(3, 2, 3, 1)
         self.plot = None
+        self.time_axis = None
         self.axes = {}
         self.guides = ()
         self.position = None
@@ -44,61 +49,87 @@ class TrendChart(pg.GraphicsLayoutWidget):
     def sizeHint(self) -> QSize:
         return QSize(480, 235)
 
-    def add_axis(self, unit: str, color: str):
-        if self.plot is None:
-            self.plot = self.addPlot(axisItems={"bottom": pg.DateAxisItem()})
-            if not self.compact:
-                self.plot.setLabel("bottom", self.time_label, color=theme.MUTED)
-            bottom = self.plot.getAxis("bottom")
-            bottom.setTextPen(pg.mkPen(theme.MUTED))
-            if self.compact:
-                bottom.setHeight(21)
-            self.plot.showGrid(x=True, y=True, alpha=0.35)
-            self.plot.addLegend(labelTextColor=theme.TEXT, offset=(8, 8), labelTextSize="9pt")
-            self.stability_regions = tuple(
-                pg.LinearRegionItem(brush=pg.mkBrush(*color), pen=pg.mkPen(None), movable=False)
-                for color in ((22, 99, 200, 20), (0, 140, 70, 42))
-            )
-            for region in self.stability_regions:
-                region.setZValue(-5)
-                self.plot.addItem(region, ignoreBounds=True)
-                region.hide()
-            self.plot.hideButtons()
-            view = self.plot.getViewBox()
-            view.setBorder(pg.mkPen(theme.BORDER))
-            view.sigResized.connect(self.align_axes)
-            axis = self.plot.getAxis("left")
-            if self.compact:
-                axis.setWidth(62)
-                self.plot.showAxis("right")
-                right = self.plot.getAxis("right")
-                right.setWidth(45)
-                right.setStyle(showValues=False)
-            pen = pg.mkPen(theme.MUTED, width=1, style=Qt.PenStyle.DashLine)
-            self.guides = tuple(pg.InfiniteLine(angle=angle, pen=pen) for angle in (90, 0))
-            for guide in self.guides:
-                self.plot.addItem(guide, ignoreBounds=True)
-                guide.setZValue(100)
-                guide.hide()
+    def init_plot(self, column):
+        self.plot = self.addPlot(row=0, col=column)
+        for side in ("left", "right", "top", "bottom"):
+            self.plot.hideAxis(side)
+        self.ci.layout.setColumnStretchFactor(column, 100)
+        self.ci.layout.setRowStretchFactor(0, 100)
+        self.time_axis = pg.DateAxisItem(orientation="bottom")
+        self.ci.addItem(self.time_axis, row=1, col=column)
+        self.time_axis.linkToView(self.plot.getViewBox())
+        self.time_axis.setTextPen(pg.mkPen(theme.MUTED))
+        self.time_axis.setGrid(65)
+        if self.compact:
+            self.time_axis.setHeight(21)
         else:
-            view = pg.ViewBox(enableMenu=False)
-            view.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
-            view.setAcceptHoverEvents(False)
-            self.scene().addItem(view)
-            if len(self.axes) == 1:
-                axis = self.plot.getAxis("right")
-                axis.show()
-            else:
-                axis = pg.AxisItem("right")
-                self.plot.layout.addItem(axis, 2, len(self.axes) + 1)
-            axis.linkToView(view)
-            view.setXLink(self.plot.getViewBox())
-        axis.setLabel(unit, color=color)
-        axis.setPen(pg.mkPen(color))
-        axis.setTextPen(pg.mkPen(color))
-        self.axes[unit] = (axis, view)
+            self.time_axis.setLabel(self.time_label, color=theme.MUTED)
+        self.plot.addLegend(labelTextColor=theme.TEXT, offset=(8, 8), labelTextSize="9pt")
+        self.stability_regions = tuple(
+            pg.LinearRegionItem(brush=pg.mkBrush(*color), pen=pg.mkPen(None), movable=False)
+            for color in ((22, 99, 200, 20), (0, 140, 70, 42))
+        )
+        for region in self.stability_regions:
+            region.setZValue(-5)
+            self.plot.addItem(region, ignoreBounds=True)
+            region.hide()
+        self.plot.hideButtons()
+        view = self.plot.getViewBox()
+        view.setBorder(pg.mkPen(theme.BORDER))
+        view.sigResized.connect(self.align_axes)
+        pen = pg.mkPen(theme.MUTED, width=1, style=Qt.PenStyle.DashLine)
+        self.guides = tuple(pg.InfiniteLine(angle=angle, pen=pen) for angle in (90, 0))
+        for guide in self.guides:
+            self.plot.addItem(guide, ignoreBounds=True)
+            guide.setZValue(100)
+            guide.hide()
+
+    def build_axes(self, specs):
+        if not specs:
+            return {}
+        sides = {side: [spec for spec in specs if spec.side == side] for side in ("left", "right")}
+        plot_column = max(1, len(sides["left"]))
+        self.init_plot(plot_column)
+        primary = self.plot.getViewBox()
+        plotted = {}
+        visible = sum(spec.visible for spec in specs)
+        width = min(62, max(5, int(self.viewport().width() * .43 / max(1, visible))))
+        for side, direction in (("left", -1), ("right", 1)):
+            side_specs = sides[side]
+            if not side_specs and self.compact:
+                blank = pg.AxisItem(side)
+                blank.setWidth(53)
+                blank.setStyle(showValues=False)
+                blank.setPen(pg.mkPen(None))
+                self.ci.addItem(blank, row=0, col=plot_column + direction)
+            for index, spec in enumerate(side_specs):
+                axis = pg.AxisItem(side)
+                self.ci.addItem(axis, row=0, col=plot_column + direction * (index + 1))
+                view = primary if spec.key == specs[0].key else pg.ViewBox(enableMenu=False)
+                if view is not primary:
+                    view.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+                    view.setAcceptHoverEvents(False)
+                    view.setMouseEnabled(x=False, y=True)
+                    self.scene().addItem(view)
+                    view.setXLink(primary)
+                axis.linkToView(view)
+                axis.setLogMode(spec.logarithmic)
+                if spec.spacing is not None:
+                    axis.setTickSpacing(levels=[(spec.spacing, 0)])
+                if self.compact or visible > 3:
+                    axis.setWidth(width)
+                axis.enableAutoSIPrefix(False)
+                axis.setLabel(spec.name or spec.unit, units=spec.unit if spec.name else None, color=spec.color)
+                axis.setPen(pg.mkPen(spec.color))
+                axis.setTextPen(pg.mkPen(spec.color))
+                axis.setVisible(spec.visible)
+                axis.showLabel(width >= 34)
+                if view is primary and spec.visible:
+                    axis.setGrid(46)
+                self.axes[spec.key] = axis, view
+                plotted[spec.key] = view
         self.align_axes()
-        return view
+        return plotted
 
     def show_stability_intervals(self, result, end):
         for region, start in zip(self.stability_regions, (result.valid_since, result.stable_since)):
@@ -115,27 +146,34 @@ class TrendChart(pg.GraphicsLayoutWidget):
                 view.linkedViewChanged(primary, view.XAxis)
 
     def reset_plot(self) -> None:
+        # The scene can still have a paint event queued for detached items.
+        # Keep their Qt wrappers alive until the event loop has processed the rebuild.
+        retired = (*self.ci.items, *self.ci.itemBorders.values(), *self.axes.values())
         if self.plot is not None:
             primary = self.plot.getViewBox()
             primary.sigResized.disconnect(self.align_axes)
+            self.time_axis.unlinkFromView()
             for axis, view in self.axes.values():
+                axis.unlinkFromView()
                 if view is not primary:
-                    axis.unlinkFromView()
                     view.setXLink(None)
                     self.scene().removeItem(view)
         self.axes.clear()
         self.guides = ()
         self.stability_regions = ()
         self.plot = None
+        self.time_axis = None
         self.has_data = False
         self.ci.clear()
+        if retired:
+            QTimer.singleShot(0, lambda keep_alive=retired: None)
 
     def set_populated_axes(self, units: set[str]) -> None:
         self.has_data = bool(units)
         for unit, (axis, _) in self.axes.items():
             axis.setStyle(showValues=unit in units)
-        if self.plot is not None:
-            self.plot.getAxis("bottom").setStyle(showValues=self.has_data)
+        if self.time_axis is not None:
+            self.time_axis.setStyle(showValues=self.has_data)
         if not self.has_data:
             self.show_cursor(None)
 
@@ -202,7 +240,7 @@ class TrendChart(pg.GraphicsLayoutWidget):
 class TrendPage(QWidget):
     redraw_interval_s = 0.25
 
-    def __init__(self, tr, variables, capacity=7201, *, initial=("high", "low"), compact=False, title="trend"):
+    def __init__(self, tr, variables, capacity=7201, *, initial=("high", "low"), compact=False, title="trend", preference_path=None):
         super().__init__()
         self.tr, self.variables = tr, variables
         self.buffer = TrendBuffer(capacity)
@@ -216,6 +254,14 @@ class TrendPage(QWidget):
         self.view_generation = 0
         self.colors = {}
         self.y_ranges = {}
+        self.axis_specs = ()
+        self.axis_bindings = {}
+        self.trace_axes = {}
+        self.active_axes = {}
+        self.readout_data = {}
+        self.profile_selection = tuple(initial)
+        self.profile_key = f"trendProfile/{title}"
+        self.preferences = QSettings(str(preference_path), QSettings.Format.IniFormat) if preference_path else None
         self.dirty = True
         self.custom_minutes = 15
         self.peer = None
@@ -292,6 +338,11 @@ class TrendPage(QWidget):
                 ("home_actuators", ("fb_compressor", "fb_eev", "fb_sa_fan", "fb_ea_fan")),
             ):
                 presets.addAction(tr(title_key), lambda channels=keys: self.set_channels(channels))
+        templates = menu.addMenu(tr("trend_templates"))
+        for key, action in (("trend_template_save", self.save_template),
+                            ("trend_template_load", self.load_template),
+                            ("trend_template_delete", self.delete_template)):
+            templates.addAction(tr(key), action)
         for key, callback in (("live", self.live), ("open_history", self.open_history), ("color", self.color)):
             menu.addAction(tr(key), callback)
         self.export_button = menu.addAction(tr("export_png"), self.export)
@@ -343,6 +394,69 @@ class TrendPage(QWidget):
         self.graph.cursor_moved.connect(self.hover)
         self.plots = {}
         self.curves = {}
+        if profile := self.read_setting(self.profile_key):
+            try:
+                self.restore_profile(profile)
+            except (KeyError, ValueError, TypeError, AttributeError):
+                pass
+
+    def read_setting(self, key):
+        if self.preferences is not None:
+            try:
+                return json.loads(self.preferences.value(key, "null", type=str))
+            except (ValueError, TypeError):
+                pass
+        return None
+
+    def write_setting(self, key, value):
+        if self.preferences is not None:
+            self.preferences.setValue(key, json.dumps(value, ensure_ascii=False))
+            self.preferences.sync()
+
+    def profile(self):
+        return {"axes": [asdict(axis) for axis in self.axis_specs], "bindings": self.axis_bindings,
+                "curves": list(self.profile_selection), "colors": {key: QColor(color).name() for key, color in self.colors.items()}}
+
+    def restore_profile(self, profile):
+        axes = tuple(AxisSpec(**row) for row in profile["axes"])
+        bindings, selected, colors = profile["bindings"], profile["curves"], profile["colors"]
+        if (not isinstance(bindings, dict) or not isinstance(selected, list) or not isinstance(colors, dict)
+                or not all(isinstance(key, str) for key in selected)
+                or not all(isinstance(key, str) and isinstance(val, str) and QColor(val).isValid()
+                           for key, val in colors.items())):
+            raise ValueError("trend_axis_invalid")
+        self.set_axis_configuration(axes, bindings, persist=False)
+        self.colors = {key: QColor(color) for key, color in colors.items()}
+        self.set_channels(selected)
+
+    def save_template(self):
+        name, ok = QInputDialog.getText(self, self.tr("trend_template_save"), self.tr("trend_axis_name"))
+        if ok and (name := name.strip()):
+            templates = self.read_setting("trendTemplates") or {}
+            templates[name] = self.profile()
+            self.write_setting("trendTemplates", templates)
+
+    def choose_template(self, title):
+        templates = self.read_setting("trendTemplates") or {}
+        if not templates:
+            return "", templates
+        name, ok = QInputDialog.getItem(self, self.tr(title), self.tr("trend_templates"), sorted(templates), editable=False)
+        return (name if ok else ""), templates
+
+    def load_template(self):
+        name, templates = self.choose_template("trend_template_load")
+        if name:
+            try:
+                self.restore_profile(templates[name])
+            except (KeyError, ValueError, TypeError, AttributeError):
+                self.message.setText(self.tr("trend_axis_invalid"))
+                self.message.show()
+
+    def delete_template(self):
+        name, templates = self.choose_template("trend_template_delete")
+        if name:
+            del templates[name]
+            self.write_setting("trendTemplates", templates)
 
     def set_channels(self, keys):
         blocked = self.list.blockSignals(True)
@@ -352,6 +466,8 @@ class TrendPage(QWidget):
                                else Qt.CheckState.Unchecked)
         self.list.blockSignals(blocked)
         self.selection_changed()
+        self.profile_selection = tuple(dict.fromkeys(keys))
+        self.write_setting(self.profile_key, self.profile())
 
     def link(self, other):
         self.peer = other
@@ -407,60 +523,49 @@ class TrendPage(QWidget):
         for series, value, caption, color in self.reference_values:
             if series not in self.curves or value is None or not isfinite(value):
                 continue
-            _, unit, transform = self.variables[series]
-            line = pg.InfiniteLine(pos=transform(value), angle=0, movable=False,
+            axis = self.trace_axes[series]
+            spec = self.active_axes[axis]
+            display = self.display_value(series, value)
+            if not isfinite(display) or spec.logarithmic and display <= 0:
+                continue
+            line = pg.InfiniteLine(pos=log10(display) if spec.logarithmic else display, angle=0, movable=False,
                                    pen=pg.mkPen(color, style=Qt.PenStyle.DashLine))
             line.setToolTip(caption)
-            view = self.plots[unit]
+            view = self.plots[axis]
             view.addItem(line, ignoreBounds=not self.include_references)
             self.references.append((view, line))
 
     def choose_channels(self) -> None:
         self.channel_picker.open()
 
-    def configure_y_axes(self) -> None:
-        units = list(dict.fromkeys(self.variables[key][1] for key in self.selected()))
-        if not units:
-            self.choose_channels()
-            return
-        dialog = QDialog(self)
-        dialog.setWindowTitle(self.tr("trend_y_axes"))
-        layout = QVBoxLayout(dialog)
-        layout.addWidget(QLabel(self.tr("trend_axis_auto_hint")))
-        grid = QGridLayout()
-        layout.addLayout(grid)
-        for column, key in enumerate(("unit", "trend_axis_min", "trend_axis_max")):
-            grid.addWidget(QLabel(self.tr(key)), 0, column)
-        inputs = {}
-        for row, unit in enumerate(units, 1):
-            grid.addWidget(QLabel(unit or "—"), row, 0)
-            inputs[unit] = tuple(QLineEdit(str(value)) if value is not None else QLineEdit()
-                                 for value in self.y_ranges.get(unit, (None, None)))
-            for column, field in enumerate(inputs[unit], 1):
-                grid.addWidget(field, row, column)
-        message = QLabel()
-        layout.addWidget(message)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Save).setText(self.tr("plan_save"))
-        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(self.tr("plan_cancel"))
-        buttons.rejected.connect(dialog.reject)
-        layout.addWidget(buttons)
-
-        def save() -> None:
-            try:
-                requested = {}
-                for unit, fields in inputs.items():
-                    lower, upper = (field.text().strip() for field in fields)
-                    requested[unit] = (float(lower), float(upper)) if lower or upper else None
-                self.set_y_ranges(requested)
-            except ValueError:
-                message.setText(self.tr("trend_axis_invalid"))
-                return
-            dialog.accept()
-
-        buttons.accepted.connect(save)
-        dialog.exec()
+    def configure_y_axes(self):
+        axes, bindings = axis_layout(self.selected(), self.variables, self.axis_specs, self.axis_bindings, theme.CURVES)
+        if not axes:
+            axes = (AxisSpec("left"), AxisSpec("right", side="right"))
+        elif not self.axis_specs and len(axes) == 1:
+            axes = (*axes, AxisSpec("axis:right", side="right"))
+        dialog = AxisDialog(self.tr, axes, self.selected(), bindings, self.variables, self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            selected = set(self.selected())
+            ids = {axis.key for axis in dialog.axes}
+            bindings = {key: axis for key, axis in self.axis_bindings.items()
+                        if key not in selected and axis in ids}
+            self.set_axis_configuration(dialog.axes, {**bindings, **dialog.bindings})
         dialog.deleteLater()
+
+    def set_axis_configuration(self, axes, bindings, *, persist=True):
+        by_id = {axis.key: axis for axis in axes}
+        if len(by_id) != len(axes):
+            raise ValueError("trend_axis_invalid")
+        for key, axis in bindings.items():
+            if (not isinstance(key, str) or not isinstance(axis, str) or axis not in by_id
+                    or key in self.variables and not units_compatible(self.variables[key][1], by_id[axis].unit)):
+                raise ValueError("trend_axis_invalid")
+        self.axis_specs, self.axis_bindings = tuple(axes), dict(bindings)
+        self.dirty = True
+        self.invalidate()
+        if persist:
+            self.write_setting(self.profile_key, self.profile())
 
     def set_y_ranges(self, requested: dict[str, tuple[float, float] | None]) -> None:
         for bounds in requested.values():
@@ -473,13 +578,17 @@ class TrendPage(QWidget):
                 self.y_ranges[unit] = bounds
         self.apply_y_ranges()
 
-    def apply_y_ranges(self) -> None:
-        for unit, view in self.plots.items():
-            bounds = self.y_ranges.get(unit)
-            view.setMouseEnabled(y=bounds is None)
-            if bounds is None:
-                view.enableAutoRange(axis="y")
-            else:
+    def apply_y_ranges(self):
+        for key, view in self.plots.items():
+            spec = self.active_axes[key]
+            bounds = (spec.minimum, spec.maximum) if spec.minimum is not None else self.y_ranges.get(spec.unit)
+            view.enableAutoRange(axis="y", enable=bounds is None)
+            if bounds is not None:
+                if spec.logarithmic:
+                    if bounds[0] <= 0:
+                        view.enableAutoRange(axis="y")
+                        continue
+                    bounds = tuple(log10(value) for value in bounds)
                 view.setYRange(*bounds, padding=0)
 
     def invalidate(self):
@@ -516,6 +625,7 @@ class TrendPage(QWidget):
 
     def clear_view(self) -> None:
         self.invalidate()
+        self.readout_data.clear()
         for curve in self.curves.values():
             curve.setData([], [])
         if self.graph.plot is not None:
@@ -541,6 +651,8 @@ class TrendPage(QWidget):
                 if self.list.item(index).checkState() == Qt.CheckState.Checked]
 
     def selection_changed(self):
+        self.profile_selection = tuple(self.selected())
+        self.write_setting(self.profile_key, self.profile())
         self.dirty = True
         if self.history_path:
             self._load_history(self.history_path)
@@ -581,32 +693,55 @@ class TrendPage(QWidget):
             future = self.executor.submit(read_history, self.history_path, set(self.selected()), cancel=cancel)
             self.pending = cancel, future
 
-    def register_measurements(self, items):
+    def register_measurements(self, items, analysis=None):
         from hp_atp.acquisition.circuit_readings import UNITS
 
-        registered = {item.id: item for item in items}
-        for row in reversed(range(self.list.count())):
-            entry = self.list.item(row)
-            key = entry.data(Qt.ItemDataRole.UserRole)
-            if key.startswith("measurement:"):
-                self.variables.pop(key, None)
-                self.list.takeItem(row)
-        for item in registered.values():
+        definitions = {}
+        for item in items:
             key = f"measurement:{item.id}"
             unit, scale, offset = UNITS.get(item.display_unit, (item.unit, 1, 0))
             if unit != item.unit:
                 scale, offset = 1, 0
-            self.variables[key] = (item.name, item.display_unit or item.unit,
-                                   lambda value, s=scale, o=offset: (value - o) / s)
-            entry = QListWidgetItem(item.name)
+            definitions[key] = (item.name, item.display_unit or item.unit,
+                                lambda value, s=scale, o=offset: (value - o) / s)
+        if analysis is not None:
+            definitions.update((f"formula:{item.key}", (item.name, item.unit, float)) for item in analysis.formulas)
+            definitions.update((f"enthalpy:{item.key}", (item.name, "J/kg", float)) for item in analysis.points)
+        for row in reversed(range(self.list.count())):
+            key = self.list.item(row).data(Qt.ItemDataRole.UserRole)
+            if key.startswith(("measurement:", "formula:", "enthalpy:")):
+                self.variables.pop(key, None)
+                self.list.takeItem(row)
+        self.variables.update(definitions)
+        blocked = self.list.blockSignals(True)
+        for key, (name, _, _) in definitions.items():
+            entry = QListWidgetItem(name)
             entry.setData(Qt.ItemDataRole.UserRole, key)
-            entry.setCheckState(Qt.CheckState.Unchecked)
+            entry.setCheckState(Qt.CheckState.Checked if key in self.profile_selection else Qt.CheckState.Unchecked)
             self.list.addItem(entry)
+        self.list.blockSignals(blocked)
+        self.dirty = True
+        self.invalidate()
 
     def capture_registry(self, frame, now):
+        from hp_atp.acquisition.airflow import AIRFLOW_CHANNELS
+
         for key, point in frame.items():
-            self.buffer.append(f"measurement:{key}", now.timestamp(),
+            stamp = point.timestamp if key in AIRFLOW_CHANNELS.values() else now
+            self.append_sample(f"measurement:{key}", stamp.timestamp(),
                                point.value_si if point.valid else float("nan"))
+
+    def capture_calculations(self, frame):
+        for key, sample in frame.items():
+            if key.startswith(("formula:", "enthalpy:")) and sample.timestamp is not None:
+                self.append_sample(key, sample.timestamp.timestamp(),
+                                   sample.value if sample.value is not None else float("nan"))
+
+    def append_sample(self, key, stamp, value):
+        series = self.buffer.series.get(key)
+        if series and series.latest == stamp:
+            return
+        self.buffer.append(key, stamp, value)
 
     def capture(self, session, points=None):
         points = session.measurements if points is None else points
@@ -620,6 +755,7 @@ class TrendPage(QWidget):
             for key in session.config.actuators:
                 self.buffer.append(f"set_{key}", stamp.timestamp(), float(setpoints.get(key, float("nan"))))
                 self.buffer.append(f"fb_{key}", stamp.timestamp(), feedback.get(key, float("nan")))
+                self.buffer.append(f"sent_{key}", stamp.timestamp(), session.dispatched.get(key, float("nan")))
         self.poll_history()
 
     def poll_history(self) -> None:
@@ -650,18 +786,21 @@ class TrendPage(QWidget):
         if self.dirty:
             self.references.clear()
             self.graph.reset_plot()
-            self.plots, self.curves = {}, {}
+            axes, self.trace_axes = axis_layout(
+                self.selected(), self.variables, self.axis_specs, self.axis_bindings, theme.CURVES,
+            )
+            self.active_axes = {axis.key: axis for axis in axes}
+            self.plots = self.graph.build_axes(axes)
+            self.curves, self.readout_data = {}, {}
+            if self.graph.plot is not None:
+                primary = self.graph.plot.getViewBox()
+                primary.sigRangeChangedManually.connect(self.auto_scroll_interaction)
+                primary.sigXRangeChanged.connect(self.sync_range)
             for index, key in enumerate(self.selected()):
-                label, unit, _ = self.variables[key]
+                label, _, _ = self.variables[key]
                 color = self.colors.get(key, theme.CURVES[index % len(theme.CURVES)])
-                if unit not in self.plots:
-                    view = self.graph.add_axis(unit, color)
-                    if not self.plots:
-                        view.sigRangeChangedManually.connect(lambda _: self.scroll.setChecked(False))
-                        view.sigXRangeChanged.connect(self.sync_range)
-                    self.plots[unit] = view
                 curve = pg.PlotDataItem(name=label, pen=pg.mkPen(color, width=1.8))
-                self.plots[unit].addItem(curve)
+                self.plots[self.trace_axes[key]].addItem(curve)
                 self.graph.plot.legend.addItem(curve, label)
                 self.curves[key] = curve
             self.apply_y_ranges()
@@ -674,12 +813,21 @@ class TrendPage(QWidget):
         since = newest - span if span else float("-inf")
         populated_units = set()
         for key, curve in self.curves.items():
-            transform = self.variables[key][2]
             times, values = series.display_data(key, since)
-            display = np.fromiter(map(transform, values), dtype=float, count=len(values))
-            if np.isfinite(display).any():
-                populated_units.add(self.variables[key][1])
-            curve.setData(times, display, connect="finite", symbol="o" if len(display) == 1 and np.isfinite(display[0]) else None, symbolSize=4)
+            display = np.fromiter((self.display_value(key, value) for value in values),
+                                  dtype=float, count=len(values))
+            axis = self.trace_axes[key]
+            if self.active_axes[axis].logarithmic:
+                display[display <= 0] = np.nan
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    plotted = np.log10(display)
+            else:
+                plotted = display
+            self.readout_data[key] = times, display
+            if np.isfinite(plotted).any():
+                populated_units.add(axis)
+            curve.setData(times, plotted, connect="finite",
+                          symbol="o" if len(plotted) == 1 and np.isfinite(plotted[0]) else None, symbolSize=4)
         if self.graph.plot is not None and self.scroll.isChecked() and newest:
             if span:
                 self.graph.plot.setXRange(since, newest + 0.5, padding=0)
@@ -692,13 +840,28 @@ class TrendPage(QWidget):
         self.graph.set_populated_axes(populated_units)
         self.export_button.setEnabled(bool(populated_units))
         self.empty.setVisible(not populated_units)
+        if not populated_units and self.empty.parentWidget() is self.graph.viewport():
+            self.empty.adjustSize()
+            rect = self.graph.viewport().rect()
+            self.empty.move(max(0, (rect.width() - self.empty.width()) // 2), max(0, rect.height() // 2 - 12))
+            self.empty.raise_()
+
+    def auto_scroll_interaction(self, axes):
+        if axes[0]:
+            self.scroll.setChecked(False)
+
+    def display_value(self, key, value):
+        _, unit, transform = self.variables[key]
+        axis = self.active_axes[self.trace_axes[key]]
+        temperature_delta = key in ("sh", "sc", "approach", "metric:sh", "metric:sc", "metric:approach")
+        return convert_value(transform(value), unit, axis.unit, difference=temperature_delta)
 
     def primary_value_at(self, stamp):
         if stamp is None or self.graph.plot is None:
             return None
         primary = self.graph.plot.getViewBox()
         for key, curve in self.curves.items():
-            if self.plots[self.variables[key][1]] is not primary:
+            if self.plots[self.trace_axes[key]] is not primary:
                 continue
             times, values = curve.getData()
             if times is not None and len(times) and times[0] <= stamp <= times[-1]:
@@ -715,13 +878,12 @@ class TrendPage(QWidget):
             self.readout.hide()
             return
         lines = [f"{datetime.fromtimestamp(stamp):%Y-%m-%d %H:%M:%S}"]
-        for key, curve in self.curves.items():
-            times, values = curve.getData()
+        for key, (times, values) in self.readout_data.items():
             text = "—"
             if times is not None and len(times) and times.min() <= stamp <= times.max() + 0.5:
                 value = values[np.argmin(np.abs(times - stamp))]
                 if isfinite(value):
-                    text = f"{value:.6g} {self.variables[key][1]}".strip()
+                    text = f"{value:.6g} {self.active_axes[self.trace_axes[key]].unit}".strip()
             lines.append(f"{self.variables[key][0]}  ·  {text}")
         self.readout.setText("\n".join(lines))
         self.readout.adjustSize()
@@ -739,6 +901,7 @@ class TrendPage(QWidget):
             value = QColorDialog.getColor(parent=self)
             if value.isValid():
                 self.colors[item.data(Qt.ItemDataRole.UserRole)] = value
+                self.write_setting(self.profile_key, self.profile())
                 self.dirty = True
                 self.invalidate()
 

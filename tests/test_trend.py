@@ -157,3 +157,56 @@ def test_selected_traces_use_linked_axes_and_show_samples_with_shift():
         page.close_worker()
         page.close()
         app.processEvents()
+
+
+def test_custom_axes_convert_units_hide_labels_and_persist(tmp_path, monkeypatch):
+    from hp_atp.gui.trend_axes import AxisSpec
+
+    app = QApplication.instance() or QApplication([])
+    path = tmp_path / "dashboard.ini"
+    variables = {"high": ("High", "MPa", float), "low": ("Low", "kPa", float),
+                 "temp": ("Temp", "°C", float), "fan": ("Fan", "rpm", float)}
+    page = trend.TrendPage(lambda key: key, variables, preference_path=path)
+    page.show()
+    try:
+        page.set_channels(tuple(variables))
+        axes = (AxisSpec("pressure", "kPa", "Pressure", "left", minimum=100, maximum=9000),
+                AxisSpec("temperature", "°C", "Temp", "left", visible=False),
+                AxisSpec("speed", "rpm", "Speed", "right", minimum=10, maximum=10000, logarithmic=True))
+        mapping = {"high": "pressure", "low": "pressure", "temp": "temperature", "fan": "speed"}
+        page.set_axis_configuration(axes, mapping)
+        stamp = 1_700_000_000
+        for key, val in (("high", 6), ("low", 3000), ("temp", 21), ("fan", 100)):
+            page.buffer.append(key, stamp, val)
+        page.buffer.append("fan", stamp + 1, 0)
+        page.draw()
+        app.processEvents()
+        assert page.curves["high"].getData()[1].tolist() == [6000]
+        assert page.curves["fan"].getData()[1][0] == 2
+        assert np.isnan(page.curves["fan"].getData()[1][1])
+        assert not page.graph.axes["temperature"][0].isVisible()
+        assert page.plots["speed"].viewRange()[1] == [1, 4]
+        saved = page.profile()
+        monkeypatch.setattr(QInputDialog, "getText", lambda *_: ("Mixed units", True))
+        page.save_template()
+        page.set_axis_configuration(axes[1:], {"temp": "temperature", "fan": "speed"})
+        page.draw()
+        assert list(page.buffer.series["high"]) == [(stamp, 6)]
+        monkeypatch.setattr(QInputDialog, "getText", lambda *_: ("Compact", True))
+        page.save_template()
+        assert set(page.read_setting("trendTemplates")) == {"Mixed units", "Compact"}
+        monkeypatch.setattr(QInputDialog, "getItem", lambda *_, **__: ("Mixed units", True))
+        page.load_template()
+        assert page.profile() == saved
+        with pytest.raises(ValueError, match="trend_axis_invalid"):
+            page.set_axis_configuration(axes, {"temp": "pressure"})
+    finally:
+        page.close_worker()
+        page.close()
+    reopened = trend.TrendPage(lambda key: key, variables, preference_path=path)
+    try:
+        assert reopened.axis_specs == axes
+        assert reopened.axis_bindings == mapping
+        assert set(reopened.selected()) == set(variables)
+    finally:
+        reopened.close_worker()

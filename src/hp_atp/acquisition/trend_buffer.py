@@ -108,24 +108,26 @@ def read_history(path: Path, channels: set[str], limit: int = 4000, cancel: Even
     result = TrendBuffer(limit)
     stride = dict.fromkeys(channels, 1)
     counts = dict.fromkeys(channels, 0)
-    streams = [(path, "channel")]
+    streams = [(path, "key", "value")] if path.name == "monitor_data.csv" else [(path, "channel", "value_si")]
     calculated = path.with_name("calculated_data.csv")
     if path.name == "measurements.csv" and calculated.is_file():
-        streams.append((calculated, "metric"))
+        streams.append((calculated, "metric", "value_si"))
     if not channels:
         return result
-    for source, key_column in streams:
+    for source, key_column, value_column in streams:
         if cancel is not None and cancel.is_set():
             return result
         with source.open(encoding="utf-8", newline="") as stream:
             reader = csv.DictReader(stream)
-            required = {key_column, "value_si", "valid", "timestamp"}
+            required = {key_column, value_column, "valid", "timestamp"}
             if not required.issubset(reader.fieldnames or ()):
                 raise ValueError(f"Incomplete CSV header: {source.name}")
             for row in reader:
                 if cancel is not None and cancel.is_set():
                     return result
                 key = row[key_column]
+                if key not in channels and source.name == "measurements.csv":
+                    key = f"measurement:{key}"
                 if key not in channels:
                     continue
                 index = counts[key]
@@ -142,6 +144,6 @@ def read_history(path: Path, channels: set[str], limit: int = 4000, cancel: Even
                     stride[key] *= 2
                     if index % stride[key]:
                         continue
-                value = float(row["value_si"]) if row["valid"] == "1" else float("nan")
+                value = float(row[value_column]) if row["valid"] == "1" else float("nan")
                 result.append(key, datetime.fromisoformat(row["timestamp"]).timestamp(), value)
     return result

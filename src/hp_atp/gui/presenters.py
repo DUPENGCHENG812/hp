@@ -8,6 +8,7 @@ makes it testable without a running GUI.
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
+from hp_atp.acquisition.airflow import AIRFLOW_CHANNELS, with_fan_airflow
 from hp_atp.acquisition.circuit_readings import evaluated_formulas
 from hp_atp.core.state_machine import SystemState
 from hp_atp.models.measurement import DataSource
@@ -208,11 +209,15 @@ class CircuitPresenter:
         return True
 
     def update(self, *, session, property_service, want_diagram: bool, now: datetime,
-               overrides=None, test_generation=None, simulation=False, simulated=None):
+               overrides=None, test_generation=None, simulation=False, simulated=None, airflow_formulas=None):
         diagram = self.diagram
-        self.model.actual = self.readings.resolve(diagram, simulated or {}, simulation, now)
-        self.model.frame = (self.model.actual if overrides is None else
-                            self.readings.with_test_inputs(diagram, self.model.actual, overrides))
+        resolved = self.readings.resolve(diagram, simulated or {}, simulation, now)
+        self.model.actual = with_fan_airflow(resolved, airflow_formulas or {})
+        self.model.frame = self.model.actual
+        if overrides is not None:
+            overrides = {key: value for key, value in overrides.items()
+                         if key not in AIRFLOW_CHANNELS.values()}
+            self.model.frame = self.readings.with_test_inputs(diagram, self.model.actual, overrides)
         roles = self.readings.by_role(diagram, self.model.frame)
         token = (self.model.generation, test_generation)
         property_service.update(

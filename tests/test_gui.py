@@ -530,7 +530,7 @@ def test_link_loss_stops_an_active_recording(tmp_path):
 
 
 def test_home_splitter_region_controls_and_fan_airflow(tmp_path):
-    from hp_atp.models.circuit_analysis import Formula
+    from hp_atp.acquisition.airflow import airflow_formula
 
     app = QApplication.instance() or QApplication([])
     session = SimulationSession(MockClient(SimulationConfig.load()))
@@ -550,12 +550,23 @@ def test_home_splitter_region_controls_and_fan_airflow(tmp_path):
         home.section_actions["ph"].setChecked(True)
         assert not home.sections["ph"].isHidden()
         assert window.trend is home.sections["trend"]
-        home.airflow_formulas["sa_fan"] = Formula("SA", "rpm / 2", "m³/h")
-        home.update_actuators({"sa_fan": 500, "ea_fan": 300}, manual=False, enabled=False)
-        assert "250 m³/h" in home.actuator_table.item(2, 0).toolTip()
-        assert "m³/h" not in home.actuator_table.item(3, 0).toolTip()
-        home.update_actuators({}, manual=True, enabled=False)
-        assert "m³/h" not in home.actuator_table.item(2, 0).toolTip()
+        home.airflow_formulas["sa_fan"] = airflow_formula("sa_fan", "rpm / 2")
+        assert home.actuator_table.item(2, 4).text() == "—"
+        window.toggle_simulation()
+        window.refresh()
+        window.session.start()
+        from PySide6.QtTest import QTest
+        QTest.qWait(600)
+        window.refresh()
+        speed = float(home.actuator_table.item(2, 3).text())
+        assert speed > 0
+        assert float(home.actuator_table.item(2, 4).text()) == pytest.approx(speed / 2, abs=.1)
+        assert home.actuator_table.item(3, 4).text() == "—"
+        airflow = window.circuit_data.frame["sa_fan_airflow"]
+        rpm = window.circuit_data.frame["fb_sa_fan"]
+        assert airflow.timestamp == rpm.timestamp and airflow.origin == rpm.origin and airflow.source == rpm.source
+        assert "measurement:sa_fan_airflow" in window.monitor_catalog()
+        assert window.trend.buffer.series["measurement:sa_fan_airflow"].latest == airflow.timestamp.timestamp()
     finally:
         window.close()
 

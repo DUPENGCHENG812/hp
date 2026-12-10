@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 
 from hp_atp import APP_NAME
 from hp_atp.acquisition.circuit_readings import CircuitReadings
+from hp_atp.acquisition.airflow import AIRFLOW_CHANNELS
 from hp_atp.acquisition.monitor import monitor_values
 from hp_atp.acquisition.stability import StabilityConfig, StabilityMonitor, StabilityResult
 from hp_atp.gui.stability_settings import StabilityDialog
@@ -165,7 +166,7 @@ class MainWindow(QMainWindow):
             for key, channel in self.channels.items()
         }
         for key, spec in session.config.actuators.items():
-            for prefix, label in (("set", "setpoint"), ("fb", "feedback")):
+            for prefix, label in (("set", "setpoint"), ("sent", "command"), ("fb", "feedback")):
                 variables[f"{prefix}_{key}"] = (
                     f"{self.tr_key(key)} · {self.tr_key(label)}", spec.unit or self.tr_key("status"),
                     float,
@@ -180,9 +181,11 @@ class MainWindow(QMainWindow):
                 variables[key] = (key, unit, float)
         for key in ("mode", "state", "protection"):
             variables[f"control_{key}"] = (f"Control {key} (code)", "", float)
-        self.trend = TrendPage(self.tr_key, variables, 3600000 // session.config.sample_ms + 2, compact=True)
+        self.trend = TrendPage(self.tr_key, variables, 3600000 // session.config.sample_ms + 2, compact=True,
+                               preference_path=self.paths.dashboard)
         self.secondary_trend = TrendPage(self.tr_key, variables.copy(), self.trend.buffer.capacity,
-                                         initial=("sa_temperature", "sh"), compact=True, title="trend_secondary")
+                                         initial=("sa_temperature", "sh"), compact=True, title="trend_secondary",
+                                         preference_path=self.paths.dashboard)
         self.trend.link(self.secondary_trend)
         self.experiment = ExperimentPage(
             self.tr_key, self.recorder, session, self.open_trend, self.calculation_context,
@@ -438,8 +441,8 @@ class MainWindow(QMainWindow):
         self.circuit_data.set_diagram(data)
         self.circuit_logger.configure(data)
         self.home.set_circuit(self.measurements.view(visible=True), self.circuit.node_name)
-        self.trend.register_measurements(self.measurements.items)
-        self.secondary_trend.register_measurements(self.measurements.items)
+        self.trend.register_measurements(self.measurements.items, self.measurements.analysis)
+        self.secondary_trend.register_measurements(self.measurements.items, self.measurements.analysis)
         self.monitor_alarms.clear()
         self.stability.reset()
         self.result_cutoff = datetime.now(UTC)
@@ -1185,6 +1188,7 @@ class MainWindow(QMainWindow):
             overrides=test.inputs if test else None,
             test_generation=(self.test_id, test.generation) if test else None,
             simulation=self.run_modes.mode == RunMode.SIMULATION, simulated=simulated,
+            airflow_formulas=self.home.airflow_formulas,
         )
         if self.run_modes.mode == RunMode.SIMULATION:
             self.circuit_data.model.cycle = self.current_calculation()
@@ -1217,8 +1221,11 @@ class MainWindow(QMainWindow):
             self.session.dispatch_commands()
         self.trend.capture(self.session, roles)
         self.trend.capture_registry(frame, now)
+        self.trend.capture_calculations(self.monitor_frame)
         try:
-            self.recorder.capture(self.session)
+            self.recorder.capture(self.session, {
+                key: frame[key] for key in AIRFLOW_CHANNELS.values() if key in frame
+            })
             self.recorder.capture_monitor(self.monitor_frame, now)
             self.recorder.capture_control(self.control_status, now)
             if self.stability.settings.key:
@@ -1397,6 +1404,8 @@ class MainWindow(QMainWindow):
                     for key in self.session.config.actuators}
         self.home.update_actuators(self.session.feedback if connected and not testing else feedback,
                                    manual=manual_control and not hardware, targets=targets, sent=sent, statuses=statuses,
+                                   airflow={fan: sample.value_si * 3600 for fan, channel in AIRFLOW_CHANNELS.items()
+                                            if (sample := frame.get(channel)) and sample.valid},
                                    source="MEASURED" if hardware else "TEST_INPUT" if testing else "SIMULATED",
                                    enabled=manual_control and connected and state == SystemState.RUNNING and not testing,
                                    events={key: (str(update.status), update.reason, update.timestamp.astimezone().strftime("%H:%M:%S"))

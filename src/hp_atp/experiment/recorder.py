@@ -116,7 +116,7 @@ class Recorder:
             logger.info("Experiment stopped %s", files.directory.name)
             files.close()
 
-    def capture(self, session: SimulationSession) -> None:
+    def capture(self, session: SimulationSession, derived=None) -> None:
         if self.files is None or self.monitor_channels is not None:
             return
         self.files.check_writes()
@@ -128,6 +128,10 @@ class Recorder:
             if measurement.timestamp >= self.window_start
         }
         stamp = max((item.timestamp for item in readings.values()), default=None)
+        if stamp is not None:
+            readings.update((key, sample) for key, sample in (derived or {}).items()
+                            if sample.timestamp == stamp and sample.origin == "SIMULATION"
+                            and sample.source == "SIMULATED")
         if stamp is not None and (self.last_sample is None or stamp > self.last_sample):
             rows = [
                 {**origin, "timestamp": m.timestamp.isoformat(), "channel": key, "value_si": m.value_si,
@@ -137,7 +141,7 @@ class Recorder:
             ]
             feedback, setpoints = session.feedback, session.setpoints
             for key, spec in session.config.actuators.items():
-                for prefix, value in (("fb", feedback.get(key)), ("set", setpoints.get(key))):
+                for prefix, value in (("fb", feedback.get(key)), ("set", setpoints.get(key)), ("sent", session.dispatched.get(key))):
                     rows.append({
                         **origin, "timestamp": stamp.isoformat(), "channel": f"{prefix}_{key}",
                         "value_si": value, "unit_si": spec.unit, "source": "SIMULATED",
@@ -206,7 +210,8 @@ class Recorder:
             rows.append({
                 "timestamp": now.isoformat(), "elapsed_s": elapsed, "key": key, "name": label,
                 "value": sample.value if valid else None, "unit": sample.unit if sample else "",
-                "sample_time": sample.timestamp.isoformat() if valid and sample.timestamp else None,
+                "sample_time": sample.timestamp.isoformat() if sample and sample.timestamp
+                and sample.source != "TEST_INPUT" else None,
                 "source": sample.source if sample and sample.source != "TEST_INPUT" else "",
                 "valid": int(valid),
             })

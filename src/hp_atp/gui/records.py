@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit, QPushButton, QVBoxLayout, QWidget,
 )
 
+from hp_atp.acquisition.airflow import AIRFLOW_CHANNELS
 from hp_atp.storage.experiment_excel import export_experiment_excel
 from hp_atp.storage.experiment_files import export_experiment
 from hp_atp.simulation.config import load_channels
@@ -185,7 +186,8 @@ class ExperimentPage(QWidget):
     def open_trend(self):
         folder = self.completed_selection()
         if folder:
-            self.trend(folder / "measurements.csv")
+            monitor = folder / "monitor_data.csv"
+            self.trend(monitor if monitor.is_file() else folder / "measurements.csv")
 
     def export(self):
         folder = self.completed_selection()
@@ -209,7 +211,7 @@ class ExperimentPage(QWidget):
         target = Path(destination)
         if target.suffix.lower() != ".xlsx":
             target = target.with_suffix(".xlsx")
-        labels = {key: self.tr(key) for key in (*load_channels(), *METRICS)}
+        labels = {key: self.tr(key) for key in (*load_channels(), *METRICS, *AIRFLOW_CHANNELS.values())}
         self.export_label = "plan_export"
         self.export_future = self.export_worker.submit(
             export_experiment_excel, folder, target, self.tr("experiment_excel_time"), labels,

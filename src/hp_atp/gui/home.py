@@ -12,15 +12,16 @@ from PySide6.QtWidgets import (
     QHBoxLayout, QLabel, QMenu, QPlainTextEdit, QPushButton, QSplitter, QTableView, QVBoxLayout, QWidget,
 )
 
+from hp_atp.acquisition.airflow import FANS, airflow_formula
 from hp_atp.acquisition.circuit_readings import UNITS
 from hp_atp.gui import theme
 from hp_atp.gui.channel_table import GROUP, ChannelSummaryModel, ChannelTable
 from hp_atp.gui.circuit_ph import CircuitPH
 from hp_atp.gui.components import SectionHeader, StatusBadge, configure_table
-from hp_atp.gui.home_cards import ACTUATORS, FANS, ActuatorTable, AirflowDialog
+from hp_atp.gui.home_cards import ACTUATORS, ActuatorTable, AirflowDialog
 from hp_atp.gui.thermo import metric_display_units
 from hp_atp.gui.trend import TrendPage
-from hp_atp.models.circuit_analysis import Formula, PointDefinition, formula_variable, sensor_variable
+from hp_atp.models.circuit_analysis import PointDefinition, formula_variable, sensor_variable
 
 # Presentation of the calculations implemented in thermodynamics.cycle.analyze.
 BUILTIN_DETAILS = {
@@ -88,14 +89,13 @@ class HomePage(QWidget):
         status_line.addWidget(connect)
         self.preferences = QSettings(str(layout_path), QSettings.Format.IniFormat)
         self.actuator_order = self.read_order("home/actuators", ACTUATORS)
+        self.actuator_feedback = {}
         self.airflow_formulas = {}
         for key in FANS:
             expression = self.preferences.value(f"home/airflow/{key}", "", type=str)
             try:
                 if expression:
-                    formula = Formula(key, expression, "m³/h")
-                    if formula.names == {"rpm"}:
-                        self.airflow_formulas[key] = formula
+                    self.airflow_formulas[key] = airflow_formula(key, expression)
             except ValueError:
                 continue
 
@@ -435,7 +435,7 @@ class HomePage(QWidget):
             window.showFullScreen()
 
     def configure_layout(self):
-        dialog = AirflowDialog(self.tr_key, self.airflow_formulas, self)
+        dialog = AirflowDialog(self.tr_key, self.airflow_formulas, self, self.actuator_feedback)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.airflow_formulas = dialog.result_formulas
             for key in FANS:
@@ -450,10 +450,11 @@ class HomePage(QWidget):
         self.section_actions["trend"].setChecked(True)
 
     def update_actuators(self, feedback, *, manual, enabled, targets=None, sent=None, source="SIMULATED",
-                         statuses=None, events=None):
+                         statuses=None, events=None, airflow=None):
+        self.actuator_feedback = feedback
         self.actuator_table.update_values(feedback, manual=manual, enabled=enabled, targets=targets or {},
                                           sent=sent or {}, statuses=statuses or {}, events=events or {},
-                                          airflow=self.airflow_formulas)
+                                          airflow=airflow or {})
 
     def measurement_view(self):
         view = QTableView()
@@ -664,7 +665,9 @@ class HomePage(QWidget):
             rate = (reading_service.comparison(key, value, stamp, self.diagram.analysis.comparison_seconds)
                     if stamp else None)
             display_status = tr({"SIMULATED": "monitor_sim_short", "MEASURED": "monitor_valid_short",
-                                 "TEST_INPUT": "monitor_test_short", "metric": "monitor_calc_short"}.get(status, status))
+                                 "TEST_INPUT": "monitor_test_short", "metric": "monitor_calc_short",
+                                 "data_offline": "monitor_offline_short", "airflow_invalid": "invalid_data",
+                                 "airflow_unconfigured": "airflow_unconfigured_short"}.get(status, status))
             self.table.update_reading(row, raw, current, unit, display_status,
                                       "primary" if value is not None else "neutral", rate)
             details.extend((("current_value", f"{current} {unit}".strip()),
