@@ -1,5 +1,14 @@
 # ThermoLab GUI acceptance screenshots
 
+## Phase 1 performance and diagnostics
+
+Captured from the running Qt application at commit `42af933`, using a fresh synthetic profile on a Linux virtual screen. Both captures use 1366×768 at 100% / 96 logical DPI.
+
+| File | Run mode and view |
+|---|---|
+| [phase1-simulation-multiaxis.png](phase1-simulation-multiaxis.png) | Simulation, recording with six primary axes and a secondary trend |
+| [phase1-system-diagnostics.png](phase1-system-diagnostics.png) | Simulation, performance sampling enabled in Settings |
+
 ## Dashboard information density
 
 The dashboard density update is based on `09e69df`. Both captures show the running virtual device in manual mode, with ten content-width indicators and synthetic fan calibrations. The measurement layout is adaptive, with one pane at 1366×768 and two panes at 1920×1080.
