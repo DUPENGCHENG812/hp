@@ -8,6 +8,7 @@ from pathlib import Path
 from time import monotonic
 from typing import Callable
 
+from hp_atp.acquisition.airflow import AIRFLOW_CHANNELS
 from hp_atp.core.simulation_session import SimulationSession
 from hp_atp.models.command import CommandUpdate
 from hp_atp.storage.experiment_files import ExperimentFiles
@@ -116,6 +117,24 @@ class Recorder:
             logger.info("Experiment stopped %s", files.directory.name)
             files.close()
 
+    def capture_frame(self, session, frame, monitor, control, now, *, stability=None, cycle=None):
+        if self.files is None:
+            return
+        with self.files.batch():
+            derived = {key: frame[key] for key in AIRFLOW_CHANNELS.values() if key in frame}
+            self.capture(session, derived)
+            self.capture_monitor(monitor, now)
+            self.capture_control(control, now)
+            if stability is not None:
+                self.capture_control({
+                    "stability_state": stability.status, "stability_range": stability.span,
+                    "stability_stddev": stability.stddev, "stability_slope": stability.slope,
+                    "stability_valid_since_utc": stability.valid_since,
+                    "stability_stable_since_utc": stability.stable_since,
+                }, now)
+            if cycle is not None:
+                self.capture_calculated(cycle)
+
     def capture(self, session: SimulationSession, derived=None) -> None:
         if self.files is None or self.monitor_channels is not None:
             return
@@ -192,8 +211,9 @@ class Recorder:
     def capture_control(self, snapshot, now):
         if self.files is None or self.state != "recording" or snapshot.get("mode") == "TEST":
             return
+        timestamp, elapsed = now.isoformat(), round(self.elapsed, 3)
         self.files.append("control_data", [
-            {"timestamp": now.isoformat(), "elapsed_s": round(self.elapsed, 3),
+            {"timestamp": timestamp, "elapsed_s": elapsed,
              "signal": key, "value": value}
             for key, value in snapshot.items()
         ])
@@ -202,13 +222,13 @@ class Recorder:
         if self.files is None or self.monitor_channels is None or self.state != "recording":
             return
         self.files.check_writes()
-        elapsed = round(self.elapsed, 3)
+        timestamp, elapsed = now.isoformat(), round(self.elapsed, 3)
         rows = []
         for key, label in self.monitor_channels.items():
             sample = frame.get(key)
             valid = sample is not None and sample.value is not None and sample.source != "TEST_INPUT"
             rows.append({
-                "timestamp": now.isoformat(), "elapsed_s": elapsed, "key": key, "name": label,
+                "timestamp": timestamp, "elapsed_s": elapsed, "key": key, "name": label,
                 "value": sample.value if valid else None, "unit": sample.unit if sample else "",
                 "sample_time": sample.timestamp.isoformat() if sample and sample.timestamp
                 and sample.source != "TEST_INPUT" else None,

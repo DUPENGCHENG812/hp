@@ -162,3 +162,23 @@ def test_monitor_recording_exports_only_selected_fields(tmp_path):
         (later.replace(tzinfo=None), 110000, 2.1),
     ]
     workbook.close()
+
+
+def test_csv_batches_reuse_stream_and_preserve_row_order(tmp_path):
+    import csv
+
+    files = ExperimentFiles(tmp_path, {"name": "batched"})
+    with files.batch():
+        files.append("alarms", [{"alarm": "first"}])
+        files.append("control_data", [{"signal": "mode", "value": "manual"}])
+        files.append("alarms", [{"alarm": "second"}])
+    files._pending[-1].result(timeout=2)
+    stream, _ = files._streams["alarms"]
+    files.append("alarms", [{"alarm": "third"}])
+    files._pending[-1].result(timeout=2)
+    assert files._streams["alarms"][0] is stream
+    assert files.queue_peak == 1
+    files.close()
+    assert stream.closed
+    with files.path("alarms").open(encoding="utf-8", newline="") as source:
+        assert [row["alarm"] for row in csv.DictReader(source)] == ["first", "second", "third"]

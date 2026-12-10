@@ -6,6 +6,7 @@ import logging
 import shutil
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -66,23 +67,57 @@ class ExperimentFiles:
         self._writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="experiment-csv")
         self._pending: deque[Future[None]] = deque()
         self._failure: OSError | None = None
+        self._streams = {}
+        self._batch = None
+        self.queue_peak = 0
 
     def path(self, name: str) -> Path:
         return self.directory / f"{name}.csv"
 
+    @property
+    def queue_length(self) -> int:
+        return sum(not future.done() for future in self._pending)
+
+    @contextmanager
+    def batch(self):
+        self.check_writes()
+        self._batch = {}
+        try:
+            yield
+        finally:
+            batch, self._batch = self._batch, None
+            self._submit(batch)
+
     def append(self, name: str, rows: list[dict]) -> None:
-        if rows:
+        if not rows:
+            return
+        if self._batch is not None:
+            self._batch.setdefault(name, []).extend(rows)
+        else:
+            self._submit({name: rows})
+
+    def _submit(self, batch):
+        if batch:
             self.check_writes()
             if len(self._pending) >= self._MAX_PENDING_WRITES:
                 raise OSError("Experiment CSV writer queue is full")
-            self._pending.append(self._writer.submit(self._write, name, rows))
+            self._pending.append(self._writer.submit(self._write_batch, batch))
+            self.queue_peak = max(self.queue_peak, len(self._pending))
+
+    def _write_batch(self, batch):
+        for name, rows in batch.items():
+            self._write(name, rows)
 
     def _write(self, name: str, rows: list[dict]) -> None:
         if self._failure:
             raise self._failure
         try:
-            with self.path(name).open("a", encoding="utf-8", newline="") as stream:
-                csv.DictWriter(stream, fieldnames=self.fields[name]).writerows(rows)
+            if name not in self._streams:
+                stream = self.path(name).open("a", encoding="utf-8", newline="")
+                self._streams[name] = stream, csv.DictWriter(stream, fieldnames=self.fields[name])
+            stream, writer = self._streams[name]
+            writer.writerows(rows)
+            stream.flush()
         except (OSError, ValueError, csv.Error) as exc:
             self._failure = OSError(f"Unable to append {name}.csv: {exc}")
             raise self._failure from exc
@@ -96,5 +131,10 @@ class ExperimentFiles:
             self._writer.shutdown(wait=True)
             self.check_writes()
         finally:
-            self.logger.removeHandler(self.handler)
-            self.handler.close()
+            try:
+                for stream, _ in self._streams.values():
+                    stream.close()
+            finally:
+                self._streams.clear()
+                self.logger.removeHandler(self.handler)
+                self.handler.close()

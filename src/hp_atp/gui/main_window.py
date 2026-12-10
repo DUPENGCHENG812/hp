@@ -155,7 +155,6 @@ class MainWindow(QMainWindow):
             self.tr_key, self.language_settings, StorageSettings(self.tr_key, manager, settings), self.settings_page,
             self.open_connection_settings, self.open_circuit_library, self.startup_checks, self.open_analysis_settings,
         )
-        self.last_calculated = None
         self.result_cutoff = datetime.min.replace(tzinfo=UTC)
         self.last_system_state = session.state
         self.last_connected = session.connected
@@ -1269,22 +1268,9 @@ class MainWindow(QMainWindow):
         self.trend.poll_history()
         self.trend.capture_live(frame, roles, self.monitor_frame, now)
         try:
-            self.recorder.capture(self.session, {
-                key: frame[key] for key in AIRFLOW_CHANNELS.values() if key in frame
-            })
-            self.recorder.capture_monitor(self.monitor_frame, now)
-            self.recorder.capture_control(self.control_status, now)
-            if self.stability.settings.key:
-                self.recorder.capture_control({
-                    "stability_state": stability.status, "stability_range": stability.span,
-                    "stability_stddev": stability.stddev, "stability_slope": stability.slope,
-                    "stability_valid_since_utc": stability.valid_since,
-                    "stability_stable_since_utc": stability.stable_since,
-                }, now)
-            result = self.current_calculation()
-            if result is not None and self.last_calculated is not result:
-                self.last_calculated = result
-                self.recorder.capture_calculated(result)
+            self.recorder.capture_frame(
+                self.session, frame, self.monitor_frame, self.control_status, now,
+                stability=stability if self.stability.settings.key else None, cycle=self.current_calculation())
         except OSError as exc:
             self.report_recording_failure(exc)
 
