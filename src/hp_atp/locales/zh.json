@@ -675,5 +675,6 @@
   "diagnostics_dispatch": "命令派发",
   "diagnostics_trend": "趋势绘制",
   "diagnostics_refprop": "物性计算",
-  "diagnostics_csv": "CSV 批量写入"
+  "diagnostics_csv": "CSV 批量写入",
+  "diagnostics_measurements_gui": "测定值展示"
 }

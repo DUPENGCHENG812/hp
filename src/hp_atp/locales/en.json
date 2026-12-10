@@ -675,5 +675,6 @@
   "diagnostics_dispatch": "Command dispatch",
   "diagnostics_trend": "Trend draw",
   "diagnostics_refprop": "Property worker",
-  "diagnostics_csv": "CSV batch"
+  "diagnostics_csv": "CSV batch",
+  "diagnostics_measurements_gui": "Measurement presentation"
 }

@@ -675,5 +675,6 @@
   "diagnostics_dispatch": "指令送信",
   "diagnostics_trend": "トレンド描画",
   "diagnostics_refprop": "物性計算",
-  "diagnostics_csv": "CSV一括書き込み"
+  "diagnostics_csv": "CSV一括書き込み",
+  "diagnostics_measurements_gui": "測定値の表示処理"
 }

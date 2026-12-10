@@ -14,7 +14,6 @@ from PySide6.QtWidgets import (
 
 from hp_atp.acquisition.airflow import FANS, airflow_formula
 from hp_atp.acquisition.circuit_readings import UNITS
-from hp_atp.gui import theme
 from hp_atp.gui.channel_table import GROUP, ChannelSummaryModel, ChannelTable
 from hp_atp.gui.circuit_ph import CircuitPH
 from hp_atp.gui.components import SectionHeader, StatusBadge, configure_table
@@ -553,7 +552,7 @@ class HomePage(QWidget):
         self.groups.blockSignals(False)
         self.filter_measurements()
 
-    def update_circuit_metrics(self, frame, formulas, points, cycle, reading_service):
+    def update_circuit_metrics(self, frame, formulas, points, cycle, reading_service, *, present=True):
         now = datetime.now(UTC)
         tr = self.tr_key
         self.reading_service = reading_service
@@ -582,7 +581,7 @@ class HomePage(QWidget):
                     unit = preferred
                 elif display and not preferred:
                     unit = display.display_unit
-                sample = reading_service.raw_sample(item, now)
+                sample = reading_service.raw_sample(item, now) if present else None
                 if sample is not None:
                     raw = f"{sample[0]:.9g} {sample[1]}".strip()
                 status = (reading.invalid_reason or source) if reading else (
@@ -607,6 +606,10 @@ class HomePage(QWidget):
                     status = source
             if value is not None and not isfinite(value):
                 value, stamp, status = None, None, "invalid_data"
+            rate = (reading_service.comparison(key, value, stamp, self.diagram.analysis.comparison_seconds)
+                    if stamp else None)
+            if not present:
+                continue
             digits = self.precision.get(key, -1)
             if digits < 0:
                 channel = self.channels.get(item.sensor.display_channel) if kind == "measurement" else None
@@ -614,8 +617,6 @@ class HomePage(QWidget):
                     "MPa(a)": 2, "°C": 1, "K": 1, "rpm": 0, "pulse": 0, "m³/h": 0, "%RH": 1,
                 }.get(unit, 2)
             current = f"{value:.{digits}f}" if value is not None else "—"
-            rate = (reading_service.comparison(key, value, stamp, self.diagram.analysis.comparison_seconds)
-                    if stamp else None)
             tones = {"SIMULATED": ("monitor_sim_short", "simulation"), "MEASURED": ("monitor_valid_marker", "success"),
                      "TEST_INPUT": ("monitor_test_short", "warning"), "metric": ("monitor_calc_short", "primary"),
                      "data_offline": ("monitor_offline_short", "neutral"),
@@ -627,7 +628,8 @@ class HomePage(QWidget):
             self.table.update_reading(row, raw, current, unit, tr(compact_status), tone, rate, detail_status=display_status)
             self.row_stamps[key] = stamp
             self.row_sources[key] = tr(source)
-        self.measurement_layout.request_refresh()
+        if present:
+            self.measurement_layout.request_refresh()
         if self.measurement_details.isVisible():
             self.update_details()
 

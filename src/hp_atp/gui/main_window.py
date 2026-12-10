@@ -1282,11 +1282,14 @@ class MainWindow(QMainWindow):
     def update_measurement_display(self):
         if self.circuit_data.diagram is None:
             return
+        present = (self.stack.currentIndex() in (self.pages["home"], self.pages["dashboard"])
+                   or self.home.measurement_details.isVisible())
         display = (self.circuit_data.frame, self.circuit_data.formulas, self.circuit_data.points,
-                   self.current_calculation(), tuple(self.home.precision.items()), self.circuit_data.generation)
+                   self.current_calculation(), tuple(self.home.precision.items()), self.circuit_data.generation, present)
         if display != getattr(self, "_measurement_display", None):
             self._measurement_display = display
-            self.home.update_circuit_metrics(*display[:4], self.circuit_readings)
+            self.diagnostics.measure("measurements_gui", self.home.update_circuit_metrics,
+                                     *display[:4], self.circuit_readings, present=present)
 
     def show_stability(self, result):
         tr = self.tr_key
@@ -1316,6 +1319,7 @@ class MainWindow(QMainWindow):
         self.experiment.update_controls()
 
     def render(self, *, force=True) -> None:
+        self.update_measurement_display()
         result = self.current_calculation()
         if self.settings_page.isVisible():
             self.settings_page.update_status()
