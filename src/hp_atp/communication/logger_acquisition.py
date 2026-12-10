@@ -82,6 +82,8 @@ class LoggerAcquisition:
                 chunk = connection.recv(min(4096, MAX_RESPONSE + 1 - len(buffer)))
             except socket.timeout:
                 continue
+            if monotonic() >= deadline:
+                raise TimeoutError("device_timeout")
             if not chunk:
                 raise ConnectionError("logger_link_lost")
             buffer.extend(chunk)

@@ -110,3 +110,29 @@ def test_critical_channels_cannot_starve_normal_channels():
     selected = [schedule.next(n).address for n in range(8)]
     assert all(int(key) < 4 for key in selected[:3])
     assert int(selected[3]) >= 4 and int(selected[-1]) >= 4
+
+
+def test_two_tcp_devices_and_readonly_meter_have_independent_latest_values():
+    from datetime import UTC, datetime
+
+    from hp_atp.communication.devices import DeviceSnapshot
+    from hp_atp.communication.instrument_adapters import SimulatedMeter
+    from hp_atp.communication.profiles import ConnectionProfiles
+
+    manager = DeviceManager()
+    channels = (Channel("CH1_1", "K", .1, 1.),)
+    with fixture_logger(lambda *_: (b"280\r\n",)) as (first, _), fixture_logger(
+            lambda *_: (b"300\r\n",)) as (second, _):
+        a = LoggerAcquisition(first, channels, lambda state: manager.publish("a", state))
+        b = LoggerAcquisition(second, channels, lambda state: manager.publish("b", state))
+        a.start()
+        b.start()
+        try:
+            meter = SimulatedMeter(ConnectionProfiles().meter, {"power": (1320., "W")}, lambda: datetime.now(UTC))
+            manager.publish("meter", DeviceSnapshot(LinkState.RECEIVING, 1, tuple(meter.read().items())))
+            wait_for(lambda: manager.snapshot("a").values and manager.snapshot("b").values)
+            assert [dict(manager.snapshot(key).values)["CH1_1"].value for key in ("a", "b")] == [280., 300.]
+            assert dict(manager.snapshot("meter").values)["power"].value == 1320.
+        finally:
+            a.close()
+            b.close()
