@@ -676,3 +676,29 @@ def test_indicator_editor_supports_unlimited_ordered_entries(tmp_path):
     finally:
         window.close()
         app.processEvents()
+
+
+def test_samples_do_not_redraw_unchanged_ui_and_details_are_lazy(tmp_path, monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(ConfigManager.defaults(), SimulationSession(MockClient(SimulationConfig.load())),
+                        tmp_path / "refprop.json")
+    try:
+        window.timer.stop()
+        window.sample()
+        window.render_timer.stop()
+        monkeypatch.setattr(window, "sample_cycle", lambda: None)
+        window.sample()
+        assert not window.render_timer.isActive()
+        window.nav.setCurrentRow(window.pages["dashboard"])
+        assert window.render_timer.isActive()
+        window.render_timer.stop()
+        details = []
+        fields = window.home.detail_fields
+        monkeypatch.setattr(window.home, "detail_fields", lambda *args: (details.append(args[0]), fields(*args))[1])
+        window.home.update_circuit_metrics({}, {}, {}, None, window.circuit_readings)
+        assert details == []
+        window.home.show_measurement_details(0)
+        assert details == [window.home.row_ids[0]]
+    finally:
+        window.close()
+        app.processEvents()

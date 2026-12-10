@@ -197,6 +197,7 @@ class MainWindow(QMainWindow):
         experiment_tabs = QTabWidget()
         experiment_tabs.addTab(self.plans, self.tr_key("plan_tab"))
         experiment_tabs.addTab(self.experiment, self.tr_key("record_tab"))
+        experiment_tabs.currentChanged.connect(lambda _: self.experiment.update_controls())
         experiment_page = QWidget()
         experiment_layout = QVBoxLayout(experiment_page)
         experiment_layout.setContentsMargins(theme.PAGE_MARGIN, 14, theme.PAGE_MARGIN, 14)
@@ -279,14 +280,18 @@ class MainWindow(QMainWindow):
         self.update_navigation()
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.sample)
-        self.render_timer = QTimer(self)
-        self.render_timer.timeout.connect(self.render)
+        self.render_timer = QTimer(self, singleShot=True)
+        self.render_timer.timeout.connect(lambda: self.render(force=False))
         self.refresh()
+        self.update_clock()
         self.timer.start(session.config.sample_ms)
-        self.render_timer.start(100)
+        self.clock_timer = QTimer(self, interval=1000)
+        self.clock_timer.timeout.connect(self.update_clock)
+        self.clock_timer.start()
         self.reload_circuit()
         self.circuit_watch.start()
         self.startup_checks.changed.connect(self.update_startup_summary)
+        self.startup_checks.changed.connect(self.request_render)
         self.startup_checks.start()
 
     def topbar(self) -> QFrame:
@@ -796,6 +801,8 @@ class MainWindow(QMainWindow):
         self.header_status.setVisible(index != self.pages["home"])
         self.footer_bar.setVisible(index != self.pages["home"])
         self.update_navigation()
+        if hasattr(self, "render_timer"):
+            self.request_render()
         if index == self.pages.get("logs"):
             self.logs.refresh()
 
@@ -1133,9 +1140,35 @@ class MainWindow(QMainWindow):
             self.message.setText(self.tr_key(str(exc)))
         self.refresh()
 
+    def request_render(self):
+        if not self.render_timer.isActive():
+            self.render_timer.start(0)
+
     def refresh(self) -> None:
         self.sample()
+        self.render_timer.stop()
         self.render()
+
+    def update_clock(self):
+        clock_text = datetime.now().strftime("%H:%M:%S")
+        if self.clock.text() != clock_text:
+            self.clock.setText(clock_text)
+        elapsed = self.session.elapsed
+        duration = "—" if elapsed is None else str(timedelta(seconds=int(elapsed)))
+        self.home.icon_values["elapsed"].update_value(duration, "neutral")
+        if self.stack.currentWidget() is self.home:
+            self.update_record_tooltip()
+        footer = f"{self.tr_key('elapsed')}  {duration}"
+        if self.footer_elapsed.text() != footer:
+            self.footer_elapsed.setText(footer)
+
+    def update_record_tooltip(self):
+        started = self.recorder.started_at
+        total = self.recorder.duration_since_start
+        self.home.update_record_tooltip(
+            started.astimezone().strftime("%Y-%m-%d %H:%M:%S") if started else "—",
+            str(timedelta(seconds=int(total))) if total is not None else "—",
+        )
 
     def sample(self) -> None:
         try:
@@ -1145,6 +1178,18 @@ class MainWindow(QMainWindow):
             if (self.run_modes.mode == RunMode.SIMULATION
                     and self.session.state in {SystemState.RUNNING, SystemState.STOPPING}):
                 self.session.protection_stop("control_exception")
+        revision = (
+            self.run_modes.mode, self.session.state, self.session.connected, self.session.alarm,
+            self.recorder.state, self.recording_error, self.circuit_data.generation,
+            self.session.measurements_fresh, tuple(self.session.latest.items()),
+            self.circuit_data.frame, self.circuit_data.model.cycle, self.circuit_data.points,
+            self.property_service.status, self.property_service.test_status, id(self.property_service.diagram),
+            self.property_service.version, self.circuit_alarms, tuple(self.monitor_alarms.items()),
+            self.trend.buffer.revision, self.control_status, self.trend.history, self.secondary_trend.history,
+        )
+        if revision != getattr(self, "_render_revision", None):
+            self._render_revision = revision
+            self.request_render()
 
     def sample_cycle(self) -> None:
         if self.logger_debug is None and (self.run_modes.mode == RunMode.HARDWARE or
@@ -1193,15 +1238,15 @@ class MainWindow(QMainWindow):
         if self.run_modes.mode == RunMode.SIMULATION:
             self.circuit_data.model.cycle = self.current_calculation()
         self.monitor_frame = monitor_values(diagram, self.circuit_data.model, self.circuit_readings)
-        self.home.update_indicators(self.monitor_frame, self.monitor_catalog(), self.measurements.control_inputs)
         self.evaluate_monitor_limits(diagram, now, test)
         stability = self.stability.update(self.monitor_frame.get(self.stability.settings.key), now.timestamp())
-        self.show_stability(stability)
+        self._stability_result = stability
         if diagram is not None:
-            self.home.update_circuit_metrics(
-                self.circuit_data.frame, self.circuit_data.formulas, self.circuit_data.points,
-                self.current_calculation(), self.circuit_readings,
-            )
+            display = (self.circuit_data.frame, self.circuit_data.formulas, self.circuit_data.points,
+                       self.current_calculation(), tuple(self.home.precision.items()), self.circuit_data.generation)
+            if display != getattr(self, "_measurement_display", None):
+                self._measurement_display = display
+                self.home.update_circuit_metrics(*display[:4], self.circuit_readings)
         frame = self.circuit_data.frame
         roles = self.circuit_readings.by_role(diagram, frame)
         if test is not None:
@@ -1219,6 +1264,7 @@ class MainWindow(QMainWindow):
             self.session.safety.mapped_inputs = roles
             self.update_automatic(roles, self.current_calculation(), now)
             self.session.dispatch_commands()
+        self.secondary_trend.poll_history()
         self.trend.capture(self.session, roles)
         self.trend.capture_registry(frame, now)
         self.trend.capture_calculations(self.monitor_frame)
@@ -1273,9 +1319,10 @@ class MainWindow(QMainWindow):
         self.experiment.message.setText(str(error))
         self.experiment.update_controls()
 
-    def render(self) -> None:
+    def render(self, *, force=True) -> None:
         result = self.current_calculation()
-        self.settings_page.update_status()
+        if self.settings_page.isVisible():
+            self.settings_page.update_status()
         self.startup_checks.update_refprop(self.property_service)
         if self.stack.currentWidget() is self.thermo:
             if self.measurements.analysis.points:
@@ -1297,19 +1344,17 @@ class MainWindow(QMainWindow):
                                              *([statuses["alarm"][0]] if statuses["alarm"][1] == "danger" else []))),
                                  "danger")
         devices = snapshot.devices
-        duration = snapshot.duration
         if self.stack.currentWidget() is self.home:
+            self.home.update_indicators(self.monitor_frame, self.monitor_catalog(), self.measurements.control_inputs)
+            self.show_stability(self._stability_result)
             hardware = self.run_modes.mode == RunMode.HARDWARE
             self.home.hardware_notice.setVisible(hardware)
             if not hardware and connected:
                 statuses["connection"] = (self.tr_key("monitor_virtual_connected"), "simulation")
             self.home.update_data(statuses)
-            started = self.recorder.started_at
-            total = self.recorder.duration_since_start
+            self.update_record_tooltip()
             self.home.update_quick_status(
                 devices=devices,
-                started=started.astimezone().strftime("%Y-%m-%d %H:%M:%S") if started else "—",
-                duration=str(timedelta(seconds=int(total))) if total is not None else "—",
                 enabled={"home_start": connected and state == SystemState.IDLE
                                                 and self.session.measurements_fresh
                                                 and (self.control_modes.currentData() == "manual" or self.auto_settings is not None),
@@ -1346,7 +1391,10 @@ class MainWindow(QMainWindow):
             lines.append(f"HP≥{stops['high'] / 1e6:g} / LP≤{stops['low'] / 1e6:g} MPa(a) · "
                          f"Td≥{stops['discharge'] - 273.15:g}°C")
             self.home.control_summary.setText("\n".join(lines))
-            self.home.control_summary.setToolTip(self.tr_key("monitor_control_tooltip") + "\n" + json.dumps(limits, indent=2))
+            if limits != getattr(self, "_shown_limits", None):
+                self._shown_limits = limits
+                self.home.control_summary.setToolTip(
+                    self.tr_key("monitor_control_tooltip") + "\n" + json.dumps(limits, indent=2))
             references = [(key, value, self.tr_key(f"safety_{severity}"), theme.DANGER if severity == "stop" else theme.WARNING)
                           for severity, row in limits.items() for key, value in row.items()]
             if self.auto_settings:
@@ -1376,10 +1424,8 @@ class MainWindow(QMainWindow):
         self.simulation_button.setDisabled(self.run_modes.mode != RunMode.SIMULATION)
         for key, badge in self.header_badges.items():
             badge.update_value(*statuses[key])
-        self.clock.setText(datetime.now().strftime("%H:%M:%S"))
         self.status.update_value(self.tr_key("test_mode_notice") if testing else snapshot.footer_text,
                                  "danger" if testing else snapshot.data_tone)
-        self.footer_elapsed.setText(f"{self.tr_key('elapsed')}  {duration}")
         self.simulation_button.setText(self.tr_key("monitor_disconnect_virtual" if connected else "monitor_connect_virtual"))
         if self.circuit.isVisible() and self.active_circuit:
             frame = self.circuit_data.frame
@@ -1387,11 +1433,19 @@ class MainWindow(QMainWindow):
                           for node in self.active_circuit.layout.nodes if node.sensor}
             self.circuit.update_readings({key: value for key, value in references.items() if value}, by_sensor=True)
         manual_control = self.control_modes.currentData() == "manual"
-        controls = self.control_data.snapshot(session=self.session, manual_control=manual_control)
-        mode_controls = self.run_modes.mode == RunMode.SIMULATION and controls.modes_enabled
+        mode_controls = (self.run_modes.mode == RunMode.SIMULATION
+                         and state in (SystemState.DISCONNECTED, SystemState.IDLE))
         self.control_modes.setEnabled(mode_controls)
         self.home.control_modes.setEnabled(mode_controls)
-        frame = self.circuit_data.frame
+        if force or self.stack.currentWidget() is self.home:
+            self.render_actuators(frame=self.circuit_data.frame, connected=connected, testing=testing,
+                                  manual_control=manual_control, state=state)
+        if force or self.experiment.isVisible():
+            self.experiment.update_controls()
+        if force or self.stack.currentIndex() == self.pages["manual"]:
+            self.render_manual(manual_control, connected, testing, state)
+
+    def render_actuators(self, *, frame, connected, testing, manual_control, state):
         hardware = self.run_modes.mode == RunMode.HARDWARE
         targets = {key: sample.value_si for key in self.session.config.actuators
                    if (sample := frame.get(f"set_{key}")) and sample.valid}
@@ -1410,8 +1464,13 @@ class MainWindow(QMainWindow):
                                    enabled=manual_control and connected and state == SystemState.RUNNING and not testing,
                                    events={key: (str(update.status), update.reason, update.timestamp.astimezone().strftime("%H:%M:%S"))
                                            for key, (_, update) in self.session.latest.items()} if connected else {})
+    def render_manual(self, manual_control, connected, testing, state):
+        controls = self.control_data.snapshot(session=self.session, manual_control=manual_control)
         self.automatic_notice.setVisible(not manual_control)
-        self.automatic_live.setText(json.dumps(self.control_status, indent=2) if not manual_control else "")
+        status = self.control_status if not manual_control else {}
+        if status != getattr(self, "_shown_control_status", None):
+            self._shown_control_status = dict(status)
+            self.automatic_live.setText(json.dumps(status, indent=2) if status else "")
         if self.auto_settings:
             self.automatic_notice.setText("シミュレーション専用")
         for key, enabled in controls.buttons.items():
@@ -1421,7 +1480,6 @@ class MainWindow(QMainWindow):
                                and (not self.automatic or self.automatic.state == "Standby"))
             self.buttons[key].setEnabled(enabled and not testing)
         self.faults.setEnabled(connected)
-        self.experiment.update_controls()
         for spin in self.control_inputs:
             spin.setEnabled(manual_control)
         for key, (labels, button) in self.control.items():
@@ -1451,6 +1509,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:
         self.timer.stop()
         self.render_timer.stop()
+        self.clock_timer.stop()
         self.circuit_watch.stop()
         self.startup_checks.close()
         self.circuit_logger.cancel()

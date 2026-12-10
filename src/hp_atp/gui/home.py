@@ -62,7 +62,9 @@ class HomePage(QWidget):
         self.describe_device = describe_device or (lambda binding: binding.source)
         self.entries = {}
         self.configure_analysis, self.edit_limit = configure_analysis, edit_limit
-        self.rows = {}
+        self.row_stamps = {}
+        self.row_sources = {}
+        self.reading_service = None
         self.details_row = None
         self.row_ids = []
         self.icon_values = {}
@@ -504,7 +506,7 @@ class HomePage(QWidget):
             return
         name = entry[1]
         self.measurement_details.setWindowTitle(f"{self.tr_key('measurement_details')} · {name}")
-        details = list(self.rows.get(self.details_row, ()))
+        details = self.detail_fields(self.details_row, entry)
         rule = next((rule for rule in self.diagram.analysis.monitor_limits if rule.key == self.details_row), None)
         if rule:
             details.append(("monitor_limits", f"{rule.lower if rule.lower is not None else '—'} / "
@@ -519,7 +521,8 @@ class HomePage(QWidget):
     def set_circuit(self, diagram, node_name):
         self.diagram = diagram
         self.entries = {}
-        self.rows.clear()
+        self.row_stamps.clear()
+        self.row_sources.clear()
         if diagram:
             self.entries.update((f"measurement:{node.id}", ("measurement", node_name(node), node))
                                 for node in diagram.layout.nodes if node.sensor and node.id not in diagram.analysis.hidden_sensors)
@@ -553,16 +556,10 @@ class HomePage(QWidget):
     def update_circuit_metrics(self, frame, formulas, points, cycle, reading_service):
         now = datetime.now(UTC)
         tr = self.tr_key
-        names = {sensor_variable(item.id): name for kind, name, item in self.entries.values()
-                 if kind == "measurement"}
-        if self.diagram:
-            names.update(("h_" + point.key, point.name) for point in self.diagram.analysis.points)
-            names.update((formula_variable(item.key), item.name) for item in self.diagram.analysis.formulas)
-            names.update(("m_" + key, tr(key)) for key in BUILTIN_DETAILS)
+        self.reading_service = reading_service
         for row, key in enumerate(self.row_ids):
             kind, name, item = self.entries[key]
             raw, value, stamp = "—", None, None
-            details = [("channel", name)]
             if kind == "measurement":
                 binding = item.sensor
                 reading = frame.get(item.id)
@@ -591,19 +588,6 @@ class HomePage(QWidget):
                 status = (reading.invalid_reason or source) if reading else (
                     "waiting_data" if binding.source else "data_offline"
                 )
-                input_unit = binding.input_unit or (sample[1] if sample else "")
-                conversion = ((reading_service.sensor_unit(item), binding.scale, binding.offset)
-                              if binding.input_unit else UNITS.get(input_unit))
-                conversion_text = f"{input_unit} × {conversion[1]:g} + {conversion[2]:g} → {conversion[0]}" if conversion else "—"
-                if display and (display.scale, display.offset) != (1, 0):
-                    conversion_text += f" → × {display.scale:g} + {display.offset:g} {unit}"
-                details.extend((("data_kind", tr(source)), ("sensor_type", tr(item.kind)),
-                                ("circuit_position", f"x={item.x:g}, y={item.y:g}" if hasattr(item, "x") else "—"),
-                                ("connection", binding),
-                                ("communication_status", tr(reading_service.connection_state(binding))),
-                                ("device_logger_channel" if binding.source == "logger" else "channel",
-                                 binding.input_channel or "—"),
-                                ("raw_reading", raw), ("conversion", conversion_text)))
             else:
                 source, status = "metric", "waiting_data"
                 if isinstance(item, str):
@@ -611,26 +595,14 @@ class HomePage(QWidget):
                     metric = cycle.metrics[item] if cycle else None
                     if metric and metric.value is not None:
                         value, stamp = metric.value * scale + offset, cycle.timestamp
-                    description, roles = BUILTIN_DETAILS[item]
-                    used = [name for kind, name, node in self.entries.values()
-                            if kind == "measurement" and node.sensor.display_channel in roles]
-                    details.extend((("analysis_expression", description),
-                                    ("analysis_inputs", ", ".join(used) or "—")))
                 elif isinstance(item, PointDefinition):
                     unit = "kJ/kg"
                     if item.key in points:
                         properties, stamp = points[item.key]
                         value = properties.enthalpy_j_kg / 1000
-                    used = [name for kind, name, node in self.entries.values()
-                            if kind == "measurement" and node.id in (item.pressure, item.temperature)]
-                    details.extend((("analysis_expression", "h(P, T) · REFPROP"),
-                                    ("analysis_inputs", ", ".join(used) or "—")))
                 else:
                     value, stamp = formulas.get(item.key, (None, None))
                     unit = item.unit
-                    details.extend((("analysis_expression", item.expression),
-                                    ("analysis_inputs", ", ".join(names.get(name, name) for name in sorted(item.names)) or "—")))
-                details.insert(1, ("data_kind", tr(source)))
                 if value is not None:
                     status = source
             if value is not None and not isfinite(value):
@@ -653,13 +625,59 @@ class HomePage(QWidget):
             compact_status, tone = tones.get(status, ("monitor_invalid_marker", "danger"))
             display_status = tr(status)
             self.table.update_reading(row, raw, current, unit, tr(compact_status), tone, rate, detail_status=display_status)
-            details.extend((("current_value", f"{current} {unit}".strip()),
-                            ("updated_at", stamp.astimezone().isoformat(timespec="seconds") if stamp else "—"),
-                            ("status", display_status)))
-            self.rows[key] = details
+            self.row_stamps[key] = stamp
+            self.row_sources[key] = tr(source)
         self.measurement_layout.request_refresh()
         if self.measurement_details.isVisible():
             self.update_details()
+
+    def detail_fields(self, key, entry):
+        kind, name, item = entry
+        fields = [("channel", name)]
+        readings = self.reading_service
+        stamp = self.row_stamps.get(key)
+        row = self.row_ids.index(key)
+        current, unit = (self.table.source.item(row, column).text() for column in (4, 5))
+        if kind == "measurement" and readings is not None:
+            binding = item.sensor
+            sample = readings.raw_sample(item, datetime.now(UTC))
+            channel = self.channels.get(binding.display_channel)
+            input_unit = binding.input_unit or (sample[1] if sample else "")
+            conversion = ((readings.sensor_unit(item), binding.scale, binding.offset)
+                          if binding.input_unit else UNITS.get(input_unit))
+            conversion_text = (f"{input_unit} × {conversion[1]:g} + {conversion[2]:g} → {conversion[0]}"
+                               if conversion else "—")
+            if channel and channel.unit_si == readings.sensor_unit(item) and (channel.scale, channel.offset) != (1, 0):
+                conversion_text += f" → × {channel.scale:g} + {channel.offset:g} {unit}"
+            fields.extend((("sensor_type", self.tr_key(item.kind)),
+                           ("circuit_position", f"x={item.x:g}, y={item.y:g}" if hasattr(item, "x") else "—"),
+                           ("connection", binding),
+                           ("communication_status", self.tr_key(readings.connection_state(binding))),
+                           ("device_logger_channel" if binding.source == "logger" else "channel", binding.input_channel or "—"),
+                           ("raw_reading", self.table.source.item(row, 3).text()), ("conversion", conversion_text)))
+        elif kind == "metric":
+            if isinstance(item, str):
+                description, roles = BUILTIN_DETAILS[item]
+                used = [label for kind, label, node in self.entries.values()
+                        if kind == "measurement" and node.sensor.display_channel in roles]
+            elif isinstance(item, PointDefinition):
+                description = "h(P, T) · REFPROP"
+                used = [label for kind, label, node in self.entries.values()
+                        if kind == "measurement" and node.id in (item.pressure, item.temperature)]
+            else:
+                description = item.expression
+                names = {sensor_variable(node.id): label for kind, label, node in self.entries.values()
+                         if kind == "measurement"}
+                names.update(("h_" + point.key, point.name) for point in self.diagram.analysis.points)
+                names.update((formula_variable(formula.key), formula.name) for formula in self.diagram.analysis.formulas)
+                names.update(("m_" + metric, self.tr_key(metric)) for metric in BUILTIN_DETAILS)
+                used = [names.get(variable, variable) for variable in sorted(item.names)]
+            fields.extend((("analysis_expression", description), ("analysis_inputs", ", ".join(used) or "—")))
+        fields.extend((("data_kind", self.row_sources.get(key, self.tr_key(kind))),
+                       ("current_value", f"{current} {unit}".strip()),
+                       ("updated_at", stamp.astimezone().isoformat(timespec="seconds") if stamp else "—"),
+                       ("status", self.table.source.item(row, 6).toolTip())))
+        return fields
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -674,13 +692,21 @@ class HomePage(QWidget):
         self.actuator_table.resize_columns(compact)
         self.filter_input.setPlaceholderText(self.tr_key("monitor_filter_compact" if compact else "monitor_filter"))
 
-    def update_quick_status(self, *, devices, started, duration, enabled):
-        self.icon_values["connection"].setToolTip("\n".join(devices))
-        tr = self.tr_key
-        self.icon_values["record"].setToolTip(f"{tr('home_record_started')}  {started}\n"
-                                             f"{tr('home_record_duration')}  {duration}")
+    def update_quick_status(self, *, devices, enabled):
+        badge = self.icon_values["connection"]
+        tooltip = "\n".join(devices)
+        if badge.toolTip() != tooltip:
+            badge.setToolTip(tooltip)
         for name, button in self.status_buttons.items():
             button.setEnabled(enabled[name])
+
+    def update_record_tooltip(self, started, duration):
+        tr = self.tr_key
+        badge = self.icon_values["record"]
+        tooltip = (f"{tr('home_record_started')}  {started}\n"
+                   f"{tr('home_record_duration')}  {duration}")
+        if badge.toolTip() != tooltip:
+            badge.setToolTip(tooltip)
 
     def update_data(self, statuses):
         for key, label in self.icon_values.items():
