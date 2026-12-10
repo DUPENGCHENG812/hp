@@ -369,6 +369,7 @@ class HomePage(QWidget):
         if self.focused_region is not None:
             self.maximize_region(self.focused_region)
         self.sections[key].setVisible(visible)
+        self.trend.redraw_requested.emit()
         self.update_columns()
         self.preferences.setValue(f"monitor2/visible/{key}", visible)
 
@@ -384,6 +385,7 @@ class HomePage(QWidget):
         for name, widget in self.sections.items():
             widget.setVisible(name == self.focused_region if self.focused_region else self.section_actions[name].isChecked())
         self.update_columns()
+        self.trend.redraw_requested.emit()
         if self.focused_region is None:
             for name, sizes in self.focus_sizes.items():
                 self.splitters[name].setSizes(sizes)

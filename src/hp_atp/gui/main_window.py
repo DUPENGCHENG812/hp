@@ -287,6 +287,8 @@ class MainWindow(QMainWindow):
         self.timer.timeout.connect(self.sample)
         self.render_timer = QTimer(self, singleShot=True)
         self.render_timer.timeout.connect(lambda: self.diagnostics.measure("render", self.render, force=False))
+        for trend in (self.trend, self.secondary_trend):
+            trend.redraw_requested.connect(self.request_render)
         self.refresh()
         self.update_clock()
         self.timer.start(session.config.sample_ms)

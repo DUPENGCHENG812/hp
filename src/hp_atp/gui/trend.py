@@ -238,6 +238,7 @@ class TrendChart(pg.GraphicsLayoutWidget):
 
 
 class TrendPage(QWidget):
+    redraw_requested = Signal()
     redraw_interval_s = 0.25
 
     def __init__(self, tr, variables, capacity=7201, *, initial=("high", "low"), compact=False, title="trend", preference_path=None):
@@ -594,6 +595,7 @@ class TrendPage(QWidget):
         self.rendered_revision = None
         self.view_generation += 1
         self.export_button.setEnabled(False)
+        self.redraw_requested.emit()
 
     def span_changed(self) -> None:
         self.invalidate()
@@ -637,7 +639,7 @@ class TrendPage(QWidget):
         self.buffer = LiveTrendBuffer(self.buffer.capacity)
         if self.history_path is None:
             self.clear_view()
-        if peer := self.linked_peer():
+        if peer := self.peer:
             peer.buffer = self.buffer
             if peer.history_path is None:
                 peer.clear_view()
