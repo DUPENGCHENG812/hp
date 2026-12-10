@@ -210,3 +210,25 @@ def test_custom_axes_convert_units_hide_labels_and_persist(tmp_path, monkeypatch
         assert set(reopened.selected()) == set(variables)
     finally:
         reopened.close_worker()
+
+
+def test_live_trend_alias_uses_single_ring_and_stale_frame_inserts_one_gap():
+    from datetime import UTC, datetime, timedelta
+
+    from hp_atp.acquisition.trend_buffer import LiveTrendBuffer
+
+    buffer = LiveTrendBuffer(8)
+    key = "measurement:pressure_p1"
+    buffer.aliases["high"] = key
+    stamp = datetime.now(UTC)
+    buffer.capture_frame({key: (3e6, stamp)}, stamp, prefixes=("measurement:",))
+    buffer.capture_frame({key: (3e6, stamp)}, stamp + timedelta(seconds=1), prefixes=("measurement:",))
+    assert list(buffer.series) == [key]
+    assert list(buffer.series[key]) == [(stamp.timestamp(), 3e6)]
+    buffer.capture_frame({}, stamp + timedelta(seconds=2), prefixes=("measurement:",))
+    buffer.capture_frame({}, stamp + timedelta(seconds=3), prefixes=("measurement:",))
+    later = stamp + timedelta(seconds=4)
+    buffer.capture_frame({key: (4e6, later)}, later, prefixes=("measurement:",))
+    x, values = buffer.display_data("high", float("-inf"))
+    assert x.tolist() == [stamp.timestamp(), stamp.timestamp() + 2, later.timestamp()]
+    assert list(values[::2]) == [3e6, 4e6] and np.isnan(values[1])

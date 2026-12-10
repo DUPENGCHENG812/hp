@@ -126,24 +126,56 @@ def read_history(path: Path, channels: set[str], limit: int = 4000, cancel: Even
                 if cancel is not None and cancel.is_set():
                     return result
                 key = row[key_column]
-                if key not in channels and source.name == "measurements.csv":
-                    key = f"measurement:{key}"
-                if key not in channels:
-                    continue
-                index = counts[key]
-                counts[key] += 1
-                if index % stride[key]:
-                    continue
-                series = result.series.get(key)
-                if series is not None and len(series) == limit:
-                    times, values = series.window(float("-inf"))
-                    thinned = TrendSeries(limit)
-                    for time_s, value in zip(times[::2], values[::2]):
-                        thinned.append(time_s, value)
-                    result.series[key] = thinned
-                    stride[key] *= 2
-                    if index % stride[key]:
+                alias = (f"measurement:{key}" if source.name == "measurements.csv" else
+                         f"metric:{key}" if source.name == "calculated_data.csv" else
+                         key.partition(":")[2] if key.startswith(("measurement:", "metric:")) else key)
+                for selected in dict.fromkeys((key, alias)):
+                    if selected not in channels:
                         continue
-                value = float(row[value_column]) if row["valid"] == "1" else float("nan")
-                result.append(key, datetime.fromisoformat(row["timestamp"]).timestamp(), value)
+                    index = counts[selected]
+                    counts[selected] += 1
+                    if index % stride[selected]:
+                        continue
+                    series = result.series.get(selected)
+                    if series is not None and len(series) == limit:
+                        times, values = series.window(float("-inf"))
+                        thinned = TrendSeries(limit)
+                        for time_s, value in zip(times[::2], values[::2]):
+                            thinned.append(time_s, value)
+                        result.series[selected] = thinned
+                        stride[selected] *= 2
+                        if index % stride[selected]:
+                            continue
+                    value = float(row[value_column]) if row["valid"] == "1" else float("nan")
+                    result.append(selected, datetime.fromisoformat(row["timestamp"]).timestamp(), value)
     return result
+
+
+class LiveTrendBuffer(TrendBuffer):
+    """One live series per stable signal; legacy labels address the same rings."""
+
+    def __init__(self, capacity):
+        super().__init__(capacity)
+        self.aliases: dict[str, str] = {}
+        self.last_valid: dict[str, float] = {}
+        self.active: set[str] = set()
+
+    def display_data(self, key, since, limit=1800):
+        return super().display_data(self.aliases.get(key, key), since, limit)
+
+    def capture_frame(self, samples, now, *, prefixes):
+        absent = {key for key in self.active if key.startswith(prefixes)}
+        for key, (value, timestamp) in samples.items():
+            if value is None or timestamp is None:
+                continue
+            stamp = timestamp.timestamp()
+            if stamp > self.last_valid.get(key, float("-inf")):
+                self.append(key, stamp, value)
+                self.last_valid[key] = stamp
+                self.active.add(key)
+            absent.discard(key)
+        # Held frames do not create new points. A valid-to-invalid transition
+        # inserts just one explicit gap at detection time.
+        for key in sorted(absent):
+            self.append(key, now.timestamp(), float("nan"))
+        self.active.difference_update(absent)

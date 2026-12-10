@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 )
 from pyqtgraph.exporters import ImageExporter
 
-from hp_atp.acquisition.trend_buffer import TrendBuffer, read_history
+from hp_atp.acquisition.trend_buffer import LiveTrendBuffer, read_history
 from hp_atp.gui import theme
 from hp_atp.gui.trend_axes import AxisDialog, AxisSpec, axis_layout, convert_value, units_compatible
 
@@ -243,12 +243,11 @@ class TrendPage(QWidget):
     def __init__(self, tr, variables, capacity=7201, *, initial=("high", "low"), compact=False, title="trend", preference_path=None):
         super().__init__()
         self.tr, self.variables = tr, variables
-        self.buffer = TrendBuffer(capacity)
+        self.buffer = LiveTrendBuffer(capacity)
         self.history = None
         self.history_path = None
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="trend-history")
         self.pending = None
-        self.last_sample = None
         self.last_draw = float("-inf")
         self.rendered_revision = None
         self.view_generation = 0
@@ -635,10 +634,13 @@ class TrendPage(QWidget):
         self.empty.setVisible(True)
 
     def clear_live_data(self) -> None:
-        self.buffer = TrendBuffer(self.buffer.capacity)
-        self.last_sample = None
+        self.buffer = LiveTrendBuffer(self.buffer.capacity)
         if self.history_path is None:
             self.clear_view()
+        if peer := self.linked_peer():
+            peer.buffer = self.buffer
+            if peer.history_path is None:
+                peer.clear_view()
 
     def cancel_history(self) -> None:
         if self.pending:
@@ -723,40 +725,21 @@ class TrendPage(QWidget):
         self.dirty = True
         self.invalidate()
 
-    def capture_registry(self, frame, now):
-        from hp_atp.acquisition.airflow import AIRFLOW_CHANNELS
-
-        for key, point in frame.items():
-            stamp = point.timestamp if key in AIRFLOW_CHANNELS.values() else now
-            self.append_sample(f"measurement:{key}", stamp.timestamp(),
-                               point.value_si if point.valid else float("nan"))
-
-    def capture_calculations(self, frame):
-        for key, sample in frame.items():
-            if key.startswith(("formula:", "enthalpy:")) and sample.timestamp is not None:
-                self.append_sample(key, sample.timestamp.timestamp(),
-                                   sample.value if sample.value is not None else float("nan"))
-
-    def append_sample(self, key, stamp, value):
-        series = self.buffer.series.get(key)
-        if series and series.latest == stamp:
-            return
-        self.buffer.append(key, stamp, value)
-
-    def capture(self, session, points=None):
-        points = session.measurements if points is None else points
-        stamp = next((point.timestamp for point in points.values()), None)
-        if stamp is not None and stamp != self.last_sample:
-            self.last_sample = stamp
-            for key, point in points.items():
-                value = point.value_si if point.valid and point.value_si is not None else float("nan")
-                self.buffer.append(key, stamp.timestamp(), value)
-            feedback, setpoints = session.feedback, session.setpoints
-            for key in session.config.actuators:
-                self.buffer.append(f"set_{key}", stamp.timestamp(), float(setpoints.get(key, float("nan"))))
-                self.buffer.append(f"fb_{key}", stamp.timestamp(), feedback.get(key, float("nan")))
-                self.buffer.append(f"sent_{key}", stamp.timestamp(), session.dispatched.get(key, float("nan")))
-        self.poll_history()
+    def capture_live(self, frame, roles, calculated, now):
+        aliases = {key: f"measurement:{key}" for key in frame if key in self.variables}
+        aliases.update((role, f"measurement:{point.channel_id}") for role, point in roles.items()
+                       if point.channel_id in frame and role in self.variables)
+        aliases.update((key.partition(":")[2], key) for key in calculated if key.startswith("metric:"))
+        if any(self.buffer.aliases.get(key) != value for key, value in aliases.items()):
+            self.buffer.aliases.update(aliases)
+            self.buffer.revision += 1
+        samples = {
+            f"measurement:{key}": (point.value_si if point.valid else None, point.timestamp)
+            for key, point in frame.items()
+        }
+        samples.update((key, (point.value, point.timestamp)) for key, point in calculated.items()
+                       if key.startswith(("formula:", "enthalpy:", "metric:")))
+        self.buffer.capture_frame(samples, now, prefixes=("measurement:", "formula:", "enthalpy:", "metric:"))
 
     def poll_history(self) -> None:
         if self.pending and self.pending[1].done():

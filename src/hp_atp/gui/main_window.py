@@ -186,6 +186,7 @@ class MainWindow(QMainWindow):
         self.secondary_trend = TrendPage(self.tr_key, variables.copy(), self.trend.buffer.capacity,
                                          initial=("sa_temperature", "sh"), compact=True, title="trend_secondary",
                                          preference_path=self.paths.dashboard)
+        self.secondary_trend.buffer = self.trend.buffer
         self.trend.link(self.secondary_trend)
         self.experiment = ExperimentPage(
             self.tr_key, self.recorder, session, self.open_trend, self.calculation_context,
@@ -1253,7 +1254,7 @@ class MainWindow(QMainWindow):
             test.sample(roles, frame, now)
             self.update_automatic(roles, self.circuit_data.model.cycle, now, test=True)
             self.test_dialog.update_snapshot(self.circuit_data.model.actual)
-            self.trend.capture_registry(frame, now)
+            self.trend.capture_live(frame, roles, self.monitor_frame, now)
             return
         configured = diagram and any(node.sensor and node.sensor.display_channel in REQUIRED_UNITS
                                      for node in diagram.layout.nodes)
@@ -1265,9 +1266,8 @@ class MainWindow(QMainWindow):
             self.update_automatic(roles, self.current_calculation(), now)
             self.session.dispatch_commands()
         self.secondary_trend.poll_history()
-        self.trend.capture(self.session, roles)
-        self.trend.capture_registry(frame, now)
-        self.trend.capture_calculations(self.monitor_frame)
+        self.trend.poll_history()
+        self.trend.capture_live(frame, roles, self.monitor_frame, now)
         try:
             self.recorder.capture(self.session, {
                 key: frame[key] for key in AIRFLOW_CHANNELS.values() if key in frame
@@ -1284,10 +1284,6 @@ class MainWindow(QMainWindow):
             result = self.current_calculation()
             if result is not None and self.last_calculated is not result:
                 self.last_calculated = result
-                assert result.timestamp is not None
-                for key, metric in result.metrics.items():
-                    value = metric.value if metric.value is not None else float("nan")
-                    self.trend.buffer.append(key, result.timestamp.timestamp(), value)
                 self.recorder.capture_calculated(result)
         except OSError as exc:
             self.report_recording_failure(exc)
@@ -1365,7 +1361,6 @@ class MainWindow(QMainWindow):
             if self.trend.isVisible():
                 self.trend.draw()
             if self.secondary_trend.isVisible():
-                self.secondary_trend.buffer = self.trend.buffer
                 self.secondary_trend.draw()
             summary = self.control_status
             mode = self.tr_key(self.control_modes.currentData()) if not hardware else self.tr_key("hardware_monitor_only")
@@ -1401,6 +1396,8 @@ class MainWindow(QMainWindow):
                 references.extend((key, self.auto_settings.loops[actuator].target, self.tr_key("setpoint"), theme.SUCCESS)
                                   for key, actuator in (("sa_temperature", "compressor"), ("sh", "eev")))
             for trend in (self.trend, self.secondary_trend):
+                if not trend.isVisible():
+                    continue
                 trend.set_references(references)
                 stability_result = self.stability.result if trend.history_path is None else StabilityResult("stability_waiting")
                 trend.graph.show_stability_intervals(stability_result, trend.buffer.latest)
