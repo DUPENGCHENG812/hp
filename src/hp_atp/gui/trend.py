@@ -414,8 +414,35 @@ class TrendPage(QWidget):
             future = self.executor.submit(read_history, self.history_path, set(self.selected()), cancel=cancel)
             self.pending = cancel, future
 
-    def capture(self, session):
-        points = session.measurements
+    def register_measurements(self, items):
+        from hp_atp.acquisition.circuit_readings import UNITS
+
+        registered = {item.id: item for item in items}
+        for row in reversed(range(self.list.count())):
+            entry = self.list.item(row)
+            key = entry.data(Qt.ItemDataRole.UserRole)
+            if key.startswith("measurement:"):
+                self.variables.pop(key, None)
+                self.list.takeItem(row)
+        for item in registered.values():
+            key = f"measurement:{item.id}"
+            unit, scale, offset = UNITS.get(item.display_unit, (item.unit, 1, 0))
+            if unit != item.unit:
+                scale, offset = 1, 0
+            self.variables[key] = (item.name, item.display_unit or item.unit,
+                                   lambda value, s=scale, o=offset: (value - o) / s)
+            entry = QListWidgetItem(item.name)
+            entry.setData(Qt.ItemDataRole.UserRole, key)
+            entry.setCheckState(Qt.CheckState.Unchecked)
+            self.list.addItem(entry)
+
+    def capture_registry(self, frame, now):
+        for key, point in frame.items():
+            self.buffer.append(f"measurement:{key}", now.timestamp(),
+                               point.value_si if point.valid else float("nan"))
+
+    def capture(self, session, points=None):
+        points = session.measurements if points is None else points
         stamp = next((point.timestamp for point in points.values()), None)
         if stamp is not None and stamp != self.last_sample:
             self.last_sample = stamp
@@ -482,7 +509,7 @@ class TrendPage(QWidget):
             display = np.fromiter(map(transform, values), dtype=float, count=len(values))
             if np.isfinite(display).any():
                 populated_units.add(self.variables[key][1])
-            curve.setData(times, display, connect="finite", symbol="o" if len(display) == 1 else None, symbolSize=4)
+            curve.setData(times, display, connect="finite", symbol="o" if len(display) == 1 and np.isfinite(display[0]) else None, symbolSize=4)
         if self.graph.plot is not None and self.scroll.isChecked() and newest:
             if span:
                 self.graph.plot.setXRange(since, newest + 0.5, padding=0)

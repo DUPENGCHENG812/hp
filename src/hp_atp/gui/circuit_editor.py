@@ -67,6 +67,17 @@ class NodeDialog(QDialog):
                                            if unit is None or channel.unit_si == unit)]
             if sensor.display_channel and sensor.display_channel not in channels:
                 channel_choices.append((sensor.display_channel, sensor.display_channel))
+            self.registry_mode = bool(channels) and all(hasattr(item, "binding") for item in channels.values())
+            if self.registry_mode:
+                channel_choices = [("—", ""), *((item.name, key) for key, item in channels.items()
+                                               if unit is None or item.unit == unit)]
+                self.channel = _combo(channel_choices, sensor.measurement_id or node.id)
+                form.addRow(tr("measurement_registry"), self.channel)
+                self.error = QLabel()
+                layout.addWidget(self.error)
+                self.tr = tr
+                _buttons(tr, layout, self, self.validate)
+                return
             self.channel = _combo(channel_choices, sensor.display_channel)
             self.source = _combo(((tr("circuit_source_unset"), ""), ("LOGGER · LR8450", "logger"),
                                   (tr("device_boards"), "board"), (tr("device_meter"), "meter")), sensor.source)
@@ -109,6 +120,10 @@ class NodeDialog(QDialog):
         name = self.name.text().strip()
         if self.node.sensor is None:
             return replace(self.node, name=name, kind=self.component.currentData())
+        if self.registry_mode:
+            return replace(self.node, name=name, sensor=replace(
+                self.node.sensor, measurement_id=self.channel.currentData() or "",
+            ))
         source = self.source.currentData()
         binding = SensorBinding(self.channel.currentData(), source, self.board.currentData() if source == "board" else "",
                                 self.input.text().strip() if source else "", self.input_unit.text().strip(),

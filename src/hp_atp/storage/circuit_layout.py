@@ -29,11 +29,12 @@ class SensorBinding:
     input_unit: str = ""
     scale: float = 1.0
     offset: float = 0.0
+    measurement_id: str = ""
 
     def __post_init__(self) -> None:
         if self.source not in ("", "logger", "board", "meter") or not all(
             isinstance(value, str) and len(value) <= 80
-            for value in (self.display_channel, self.board_id, self.input_channel, self.input_unit)
+            for value in (self.display_channel, self.board_id, self.input_channel, self.input_unit, self.measurement_id)
         ):
             raise ConfigError("circuit_invalid")
         if self.board_id and self.source != "board":

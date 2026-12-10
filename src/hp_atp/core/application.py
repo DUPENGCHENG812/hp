@@ -81,7 +81,7 @@ def main() -> int:
         if args.check:
             print(f"HP-ATP v0.1 | {settings.mode} | {StateMachine().state}")
             return 0
-        from PySide6.QtCore import QLibraryInfo, QLocale, QTimer, QTranslator
+        from PySide6.QtCore import QLibraryInfo, QLocale, QTranslator
         from PySide6.QtGui import QIcon, QPixmap
         from PySide6.QtWidgets import QApplication
 
@@ -116,7 +116,6 @@ def main() -> int:
             return app.exec()
         window = MainWindow(settings, SimulationSession(MockClient(config)), config_manager=config_manager)
         window.show()
-        QTimer.singleShot(0, window.open_startup_circuit)
         return app.exec()
     except (ImportError, OSError, ValueError, TypeError, KeyError) as exc:
         logger.exception("HP-ATP startup failed")

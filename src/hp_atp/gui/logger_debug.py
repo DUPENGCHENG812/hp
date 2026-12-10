@@ -30,8 +30,9 @@ class LoggerDebug(QDialog):
     binding_changed = Signal()
     disconnected = Signal()
 
-    def __init__(self, tr, store, circuits, parent=None, *, profile=None):
+    def __init__(self, tr, store, circuits, parent=None, *, profile=None, bind_measurement=None):
         super().__init__(parent)
+        self.bind_measurement = bind_measurement
         self.tr, self.store, self.circuits = tr, store, circuits
         self.settings = QSettings(str(store.path.with_name("logger-debug.ini")), QSettings.Format.IniFormat)
         self.setWindowTitle(tr("logger_debug"))
@@ -278,6 +279,9 @@ class LoggerDebug(QDialog):
             if requested and raw:
                 output, scale, bias = UNITS[requested]
                 calibration = raw, gain * scale, offset * scale + bias, output
+            if self.bind_measurement is not None:
+                self.bind_measurement(address, calibration)
+                return
             dialog = DeviceBinding(self.tr, self.circuits, load_channels(), self.store.load().boards,
                                    "logger", address=address, calibration=calibration, parent=self)
             if dialog.exec() == QDialog.DialogCode.Accepted:

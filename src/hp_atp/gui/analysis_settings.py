@@ -37,7 +37,7 @@ class AnalysisSettings(QDialog):
         self.options = {"Pa": [], "K": []}
         for node in sensors:
             channel = channels.get(node.sensor.display_channel)
-            unit = SENSOR_UNITS.get(node.kind) or (channel.unit_si if channel else "")
+            unit = getattr(node, "unit", "") or SENSOR_UNITS.get(node.kind) or (channel.unit_si if channel else "")
             if unit in self.options and node.kind not in ("air_temperature",):
                 self.options[unit].append((node_name(node), node.id))
         tabs = QTabWidget()

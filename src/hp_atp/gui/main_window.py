@@ -38,7 +38,6 @@ from hp_atp.gui.components import (
 )
 from hp_atp.gui.connections import ConnectionDialog
 from hp_atp.gui.logger_debug import LoggerDebug
-from hp_atp.gui.sensor_binding import DeviceBinding
 from hp_atp.gui.protection_test import ProtectionTestDialog
 from hp_atp.simulation.config import load_channels
 from hp_atp.models.circuit_analysis import MonitorLimit
@@ -52,6 +51,9 @@ from hp_atp.gui.startup_checks import StartupChecks
 from hp_atp.gui.plans import PlanPage
 from hp_atp.gui.presenters import CircuitPresenter, ControlPresenter, StatusPresenter
 from hp_atp.gui.thermo import PropertySettings, ThermoPage
+from hp_atp.acquisition.registry import MeasurementRegistry
+from hp_atp.models.measurement import DataSource, Measurement, RunOrigin
+from hp_atp.core.run_mode import RunMode, RunModeManager
 from hp_atp.storage.experiment_plans import PlanStore
 from hp_atp.storage.circuit_layout import CircuitLayout, CircuitStore
 from hp_atp.thermodynamics.config import PropertyConfig
@@ -72,6 +74,8 @@ class MainWindow(QMainWindow):
             QApplication.setStyle("Fusion")
         QApplication.setPalette(theme.light_palette())
         self.session = session
+        self.run_modes = RunModeManager()
+        self.previous_mode = RunMode.SIMULATION
         self.protection_test = None
         self.test_dialog = None
         self.test_id = None
@@ -107,6 +111,9 @@ class MainWindow(QMainWindow):
         self.startup_checks = StartupChecks(self.connection_store, self)
         resource = files("hp_atp").joinpath("locales", f"{settings.language}.json")
         self.labels = json.loads(resource.read_text(encoding="utf-8"))
+        self.measurements = MeasurementRegistry(self.paths.settings.with_name("measurements.json"), self.channels,
+                                                self.tr_key, session.config.actuators)
+        self.registry_ready = False
         self.status_data = StatusPresenter(self.tr_key, self.startup_checks)
         self.control_data = ControlPresenter(self.tr_key)
         self.recorder = Recorder(Path(settings.data_directory))
@@ -158,7 +165,8 @@ class MainWindow(QMainWindow):
         self.experiment = ExperimentPage(
             self.tr_key, self.recorder, session, self.open_trend, self.calculation_context,
             current_fluid=lambda: self.property_service.config.fluid,
-            monitor_catalog=self.monitor_catalog, test_active=lambda: self.protection_test is not None,
+            monitor_catalog=self.monitor_catalog, test_active=lambda: self.run_modes.mode == RunMode.TEST,
+            run_mode=lambda: self.run_modes.mode,
         )
         self.plans = PlanPage(self.tr_key, PlanStore(self.paths.plans))
         experiment_tabs = QTabWidget()
@@ -267,6 +275,15 @@ class MainWindow(QMainWindow):
         self.simulation_button = ControlButton("simulation_toggle", "")
         self.simulation_button.clicked.connect(lambda: self.perform(self.toggle_simulation))
         brand_row.addWidget(self.simulation_button)
+        self.mode_selector = QComboBox()
+        for mode in (RunMode.SIMULATION, RunMode.HARDWARE):
+            self.mode_selector.addItem(mode.value, mode)
+        self.mode_selector.currentIndexChanged.connect(
+            lambda: self.perform(lambda: self.switch_run_mode(self.mode_selector.currentData())))
+        brand_row.addWidget(self.mode_selector)
+        measurements = QPushButton(self.tr_key("measurement"))
+        measurements.clicked.connect(self.open_measurement_registry)
+        brand_row.addWidget(measurements)
         self.test_button = QPushButton(self.tr_key("test_mode"))
         self.test_button.clicked.connect(self.open_protection_test)
         brand_row.addWidget(self.test_button)
@@ -353,15 +370,45 @@ class MainWindow(QMainWindow):
         dialog.deleteLater()
 
     def open_device_binding(self, source, board_id) -> None:
-        try:
-            dialog = DeviceBinding(self.tr_key, self.circuit_store, self.channels, self.configured_boards(),
-                                   source, board_id, parent=self)
-        except ConfigError as exc:
-            QMessageBox.information(self, self.tr_key("analysis_bind_sensor"), self.tr_key(str(exc)))
+        self.open_measurement_registry(source, board_id)
+
+    def open_measurement_registry(self, source="", board_id="", address="", calibration=None):
+        from hp_atp.gui.measurement_registry import RegistryDialog
+
+        if (self.protection_test is not None or not self.registry_ready or self.recorder.state != "idle"
+                or self.session.state not in {SystemState.IDLE, SystemState.DISCONNECTED}):
             return
+        dialog = RegistryDialog(self.measurements, self.circuit_readings, self.tr_key, self,
+                                source=source, board_id=board_id, address=address, calibration=calibration)
         if dialog.exec() == QDialog.DialogCode.Accepted:
-            self.reload_circuit()
-        dialog.deleteLater()
+            self.apply_registry()
+
+    def apply_registry(self):
+        data = self.measurements.view()
+        self.circuit_data.set_diagram(data)
+        self.circuit_logger.configure(data)
+        self.home.set_circuit(self.measurements.view(visible=True), self.circuit.node_name)
+        self.trend.register_measurements(self.measurements.items)
+        self.monitor_alarms.clear()
+
+    def switch_run_mode(self, mode):
+        def clear():
+            if self.logger_debug is not None:
+                self.logger_debug.reject()
+            self.circuit_logger.configure(self.measurements.view())
+            self.circuit_readings.device_samples.clear()
+            self.circuit_readings.device_errors.clear()
+            self.circuit_readings.history.clear()
+            self.circuit_data.set_diagram(None)
+            self.circuit_data.set_diagram(self.measurements.view())
+            self.trend.clear_live_data()
+            self.monitor_frame.clear()
+            self.monitor_alarms.clear()
+            self.control_status.clear()
+            self.automatic = self.test_automatic = None
+
+        self.run_modes.switch(RunMode(mode), stop_recording=self.recorder.stop,
+                              disconnect=lambda: self.session.connected and self.session.disconnect(), clear=clear)
 
     def describe_sensor_device(self, binding):
         if not binding.source:
@@ -382,13 +429,12 @@ class MainWindow(QMainWindow):
         if self.test_dialog is not None:
             self.test_dialog.raise_()
             return
-        nodes = [(node, self.circuit.node_name(node)) for node in self.active_circuit.layout.nodes
-                 if node.sensor] if self.active_circuit else []
+        nodes = [(item, item.name) for item in self.measurements.items if item.unit]
         if not nodes or self.session.state not in {SystemState.IDLE, SystemState.DISCONNECTED} or self.recorder.state != "idle":
             QMessageBox.information(self, self.tr_key("test_mode"), self.tr_key("test_entry_required"))
             return
-        if self.session.connected:
-            self.session.disconnect()
+        self.previous_mode = self.run_modes.mode
+        self.switch_run_mode(RunMode.TEST)
         if self.logger_debug is not None:
             self.logger_debug.set_test_mode(True)
         self.protection_test = ProtectionTest(self.session.config, self.connection_store.path.with_name("protection-test.jsonl"))
@@ -415,6 +461,7 @@ class MainWindow(QMainWindow):
             self.logger_debug.set_test_mode(False)
         self.test_dialog.deleteLater()
         self.test_dialog = None
+        self.switch_run_mode(self.previous_mode)
         self.refresh()
 
     def open_logger_debug(self, profile=None) -> None:
@@ -422,7 +469,10 @@ class MainWindow(QMainWindow):
             return
         if self.logger_debug is None:
             try:
-                dialog = LoggerDebug(self.tr_key, self.connection_store, self.circuit_store, self, profile=profile)
+                dialog = LoggerDebug(self.tr_key, self.connection_store, self.circuit_store, self, profile=profile,
+                                     bind_measurement=lambda address, calibration: self.open_measurement_registry(
+                                         "logger", address=address, calibration=calibration,
+                                     ))
             except (ConfigError, OSError) as exc:
                 QMessageBox.warning(self, self.tr_key("logger_debug"), self.tr_key(str(exc)))
                 return
@@ -447,28 +497,21 @@ class MainWindow(QMainWindow):
             self.reload_circuit()
 
     def open_analysis_settings(self, focus=None) -> None:
-        if self.active_circuit is None:
-            QMessageBox.information(self, self.tr_key("analysis_settings"), self.tr_key("circuit_none"))
-            return
-        previous = self.active_circuit
+        previous = self.measurements.view()
 
         def persist(analysis):
-            library = self.circuit_store.load()
-            if library.active != previous:
-                raise ConfigError("circuit_changed")
-            self.circuit_store.save(library.put(replace(previous, analysis=analysis)))
+            self.measurements.analysis = analysis
+            self.measurements.save()
 
         dialog = AnalysisSettings(self.tr_key, previous, self.channels, self.circuit.node_name, persist, self, focus=focus)
         if dialog.exec() == QDialog.DialogCode.Accepted:
-            self.reload_circuit()
+            self.apply_registry()
         dialog.deleteLater()
 
     def monitor_catalog(self):
-        diagram = getattr(self, "active_circuit", None)
-        if diagram is None:
-            return {}
+        diagram = self.measurements.view()
         return {
-            **{f"measurement:{node.id}": self.circuit.node_name(node)
+            **{f"measurement:{node.id}": node.name
                for node in diagram.layout.nodes if node.sensor},
             **{f"formula:{item.key}": item.name for item in diagram.analysis.formulas},
             **{f"enthalpy:{item.key}": f"{item.name} · {self.tr_key('enthalpy')}" for item in diagram.analysis.points},
@@ -476,8 +519,8 @@ class MainWindow(QMainWindow):
         }
 
     def edit_monitor_limit(self, key):
-        diagram = self.active_circuit
-        if not diagram or not key:
+        diagram = self.measurements.view()
+        if not key:
             return
         tr = self.tr_key
         name = self.monitor_catalog().get(key, key)
@@ -505,16 +548,12 @@ class MainWindow(QMainWindow):
 
         def commit():
             try:
-                library = self.circuit_store.load()
-                if library.active != diagram:
-                    raise ConfigError("circuit_changed")
                 bounds = tuple(float(field.text().strip()) if field.text().strip() else None for field in (lower, upper))
                 rules = tuple(rule for rule in diagram.analysis.monitor_limits if rule.key != key)
                 if any(bound is not None for bound in bounds):
                     rules += (MonitorLimit(key, *bounds, action.currentData()),)
-                self.circuit_store.save(library.put(replace(
-                    diagram, analysis=replace(diagram.analysis, monitor_limits=rules),
-                )))
+                self.measurements.analysis = replace(diagram.analysis, monitor_limits=rules)
+                self.measurements.save()
             except (OSError, ConfigError, ValueError):
                 error.setText(tr("monitor_limit_invalid"))
             else:
@@ -590,23 +629,24 @@ class MainWindow(QMainWindow):
         self.circuit.setVisible(diagram is not None)
         self.circuit_name.setText(diagram.name if diagram else (self.circuit_error or self.tr_key("circuit_none")))
         self.settings_hub.update_diagram(diagram)
-        previous = self.active_circuit
-        circuit_changed = (getattr(previous, "id", None), getattr(previous, "layout", None)) != (
-            getattr(diagram, "id", None), getattr(diagram, "layout", None),
-        )
-        active_changed = self.circuit_data.set_diagram(diagram)
-        try:
-            logger_profile = self.connection_store.load().logger
-        except ConfigError:
-            logger_profile = None
-        if circuit_changed or logger_profile != self.circuit_logger.profile:
-            self.circuit_logger.configure(diagram)
         self.active_circuit = diagram
-        if active_changed:
-            self.monitor_alarms.clear()
-            self.home.set_circuit(diagram, self.circuit.node_name)
-            if circuit_changed and self.test_dialog is not None:
-                self.test_dialog.reject()
+        if not self.registry_ready:
+            try:
+                legacy = (() if diagram is None else
+                          (diagram, *(item for item in library.circuits if item != diagram)))
+                self.measurements.load(legacy)
+            except (OSError, ValueError, KeyError, TypeError):
+                logger.exception("Unable to load measurement registry")
+            else:
+                self.registry_ready = True
+            self.apply_registry()
+        else:
+            try:
+                profile = self.connection_store.load().logger
+            except ConfigError:
+                profile = None
+            if profile != self.circuit_logger.profile:
+                self.circuit_logger.configure(self.measurements.view())
 
     def circuit_file_stamp(self):
         try:
@@ -622,7 +662,8 @@ class MainWindow(QMainWindow):
     def open_circuit_library(self) -> None:
         if self.circuit_error and not self.repair_circuit_library():
             return
-        dialog = CircuitManager(self.tr_key, self.circuit_store, self.channels, self.configured_boards(), self)
+        dialog = CircuitManager(self.tr_key, self.circuit_store,
+                                {item.id: item for item in self.measurements.items}, self.configured_boards(), self)
         dialog.exec()
         dialog.deleteLater()
         self.reload_circuit()
@@ -806,9 +847,11 @@ class MainWindow(QMainWindow):
         return self.message.text() or self.tr_key("home_command_accepted")
 
     def perform_control(self, key, operation) -> None:
-        if key == "start" and self.active_circuit and any(
+        if self.run_modes.mode != RunMode.SIMULATION:
+            return
+        if key == "start" and any(
             rule.action == "stop" and rule.key in self.monitor_alarms
-            for rule in self.active_circuit.analysis.monitor_limits
+            for rule in self.measurements.analysis.monitor_limits
         ):
             self.message.setText(self.tr_key("start_unavailable"))
             return
@@ -856,6 +899,11 @@ class MainWindow(QMainWindow):
                 if sample.valid and sample.value_si is not None}
 
     def control_output_allowed(self, key, value):
+        if self.run_modes.mode != RunMode.SIMULATION or any(
+            rule.action == "stop" and rule.key in self.monitor_alarms
+            for rule in self.measurements.analysis.monitor_limits
+        ):
+            return False
         settings = self.auto_settings
         if settings is None:
             return True
@@ -867,7 +915,8 @@ class MainWindow(QMainWindow):
                 or value <= self.session.setpoints.get(key, self.session.feedback.get(key, 0.)))
 
     def start_automatic(self):
-        if (not self.auto_settings or not isinstance(self.session.client, MockClient)
+        if (self.run_modes.mode != RunMode.SIMULATION or not self.auto_settings
+                or not isinstance(self.session.client, MockClient)
                 or (self.automatic and self.automatic.state != "Standby")):
             raise ValueError("start_unavailable")
         values = self.valid_control_values(self.session.measurements)
@@ -988,6 +1037,8 @@ class MainWindow(QMainWindow):
                 self.trend.buffer.append(f"control_{key}", now.timestamp(), options.index(snapshot[key]))
 
     def toggle_simulation(self) -> None:
+        if self.run_modes.mode != RunMode.SIMULATION:
+            return
         if not self.session.connected:
             self.session.connect()
             return
@@ -1031,7 +1082,7 @@ class MainWindow(QMainWindow):
         try:
             operation()
             self.message.clear()
-        except ValueError as exc:
+        except (OSError, ValueError) as exc:
             self.message.setText(self.tr_key(str(exc)))
         self.refresh()
 
@@ -1040,7 +1091,8 @@ class MainWindow(QMainWindow):
         self.render()
 
     def sample(self) -> None:
-        if self.logger_debug is None:
+        if self.logger_debug is None and (self.run_modes.mode == RunMode.HARDWARE or
+                                           (self.run_modes.mode == RunMode.TEST and self.previous_mode == RunMode.HARDWARE)):
             self.circuit_logger.poll()
         if self.protection_test is None:
             self.session.tick()
@@ -1059,21 +1111,35 @@ class MainWindow(QMainWindow):
         elif self.session.state != self.last_system_state:
             self.result_cutoff = max(point.timestamp for point in self.session.measurements.values())
         self.last_system_state = self.session.state
-        diagram = self.active_circuit
+        diagram = self.measurements.view()
         now = datetime.now(UTC)
         test = self.protection_test
+        simulated = dict(self.session.measurements)
+        if self.run_modes.mode == RunMode.SIMULATION and self.session.measurements_fresh:
+            stamp = max(sample.timestamp for sample in simulated.values())
+            for key, spec in self.session.config.actuators.items():
+                for prefix, values in (("set", self.session.setpoints), ("fb", self.session.feedback)):
+                    if key in values:
+                        channel = f"{prefix}_{key}"
+                        simulated[channel] = Measurement(channel, stamp, float(values[key]), spec.unit or "1",
+                                                         RunOrigin.SIMULATION, DataSource.SIMULATED)
+        elif self.run_modes.mode == RunMode.SIMULATION:
+            simulated.clear()
         self.circuit_data.update(
             session=self.session, property_service=self.property_service,
             want_diagram=self.stack.currentWidget() in (self.thermo, self.home), now=now,
             overrides=test.inputs if test else None,
             test_generation=(self.test_id, test.generation) if test else None,
+            simulation=self.run_modes.mode == RunMode.SIMULATION, simulated=simulated,
         )
+        if self.run_modes.mode == RunMode.SIMULATION:
+            self.circuit_data.model.cycle = self.current_calculation()
         self.monitor_frame = monitor_values(diagram, self.circuit_data.model, self.circuit_readings)
         self.evaluate_monitor_limits(diagram, now, test)
         if diagram is not None:
             self.home.update_circuit_metrics(
                 self.circuit_data.frame, self.circuit_data.formulas, self.circuit_data.points,
-                self.circuit_data.model.cycle, self.circuit_readings,
+                self.current_calculation(), self.circuit_readings,
             )
         frame = self.circuit_data.frame
         roles = self.circuit_readings.by_role(diagram, frame)
@@ -1081,14 +1147,17 @@ class MainWindow(QMainWindow):
             test.sample(roles, frame, now)
             self.update_automatic(roles, self.circuit_data.model.cycle, now, test=True)
             self.test_dialog.update_snapshot(self.circuit_data.model.actual)
+            self.trend.capture_registry(frame, now)
             return
         configured = diagram and any(node.sensor and node.sensor.display_channel in REQUIRED_UNITS
                                      for node in diagram.layout.nodes)
         self.circuit_alarms = tuple(
             key for key, active in circuit_protection(self.session.config, roles, frame, now).items() if active
-        ) if configured else ()
-        self.update_automatic(self.session.measurements, self.current_calculation(), now)
-        self.trend.capture(self.session)
+        ) if configured and self.run_modes.mode == RunMode.HARDWARE else ()
+        if self.run_modes.mode == RunMode.SIMULATION:
+            self.update_automatic(roles, self.current_calculation(), now)
+        self.trend.capture(self.session, roles)
+        self.trend.capture_registry(frame, now)
         try:
             self.recorder.capture(self.session)
             self.recorder.capture_monitor(self.monitor_frame, now)
@@ -1120,9 +1189,9 @@ class MainWindow(QMainWindow):
         self.settings_page.update_status()
         self.startup_checks.update_refprop(self.property_service)
         if self.stack.currentWidget() is self.thermo:
-            if self.active_circuit:
-                self.thermo.update_results(self.custom_cycle(), tuple(point.key for point in self.active_circuit.analysis.points),
-                                           self.tr_key("test_mode") if self.protection_test else "HARDWARE")
+            if self.measurements.analysis.points:
+                self.thermo.update_results(self.custom_cycle(), tuple(point.key for point in self.measurements.analysis.points),
+                                           self.tr_key("test_mode") if self.protection_test else self.run_modes.mode.name)
             else:
                 self.thermo.update_results(result)
         state = self.session.state
@@ -1154,15 +1223,20 @@ class MainWindow(QMainWindow):
             )
             if not self.home.stacked or self.home.charts.currentWidget() is self.trend:
                 self.trend.draw()
-            if self.active_circuit:
+            if self.measurements.analysis.points:
                 self.home.circuit_ph.update_points(
-                    self.active_circuit.analysis.points, self.circuit_data.points,
+                    self.measurements.analysis.points, self.circuit_data.points,
                     self.property_service.diagram, self.property_service.version,
                 )
         testing = self.protection_test is not None
-        self.mode.update_value(self.tr_key("test_mode") if testing else snapshot.mode,
+        self.mode.update_value(self.tr_key("test_mode") if testing else self.run_modes.mode.name,
                                "danger" if testing else snapshot.mode_tone)
-        self.simulation_button.setDisabled(testing)
+        blocked = self.mode_selector.blockSignals(True)
+        self.mode_selector.setCurrentIndex(0 if self.run_modes.mode == RunMode.SIMULATION
+                                           or (testing and self.previous_mode == RunMode.SIMULATION) else 1)
+        self.mode_selector.blockSignals(blocked)
+        self.mode_selector.setDisabled(testing)
+        self.simulation_button.setDisabled(self.run_modes.mode != RunMode.SIMULATION)
         for key, badge in self.header_badges.items():
             badge.update_value(*statuses[key])
         self.clock.setText(datetime.now().strftime("%H:%M:%S"))
@@ -1170,14 +1244,24 @@ class MainWindow(QMainWindow):
                                  "danger" if testing else snapshot.data_tone)
         self.footer_elapsed.setText(f"{self.tr_key('elapsed')}  {duration}")
         self.simulation_button.setText(self.tr_key("disable_simulation" if connected else "enable_simulation"))
-        if self.circuit.isVisible():
-            self.circuit.update_readings(self.circuit_data.frame, by_sensor=True)
+        if self.circuit.isVisible() and self.active_circuit:
+            frame = self.circuit_data.frame
+            references = {node.id: frame.get(node.sensor.measurement_id or node.id)
+                          for node in self.active_circuit.layout.nodes if node.sensor}
+            self.circuit.update_readings({key: value for key, value in references.items() if value}, by_sensor=True)
         manual_control = self.control_modes.currentData() == "manual"
         controls = self.control_data.snapshot(session=self.session, manual_control=manual_control)
         self.control_modes.setEnabled(controls.modes_enabled and not testing)
         self.home.control_modes.setEnabled(controls.modes_enabled and not testing)
-        self.home.update_actuators(self.session.feedback if connected and not testing else {},
-                                   manual=manual_control,
+        frame = self.circuit_data.frame
+        hardware = self.run_modes.mode == RunMode.HARDWARE
+        targets = {key: sample.value_si for key in self.session.config.actuators
+                   if (sample := frame.get(f"set_{key}")) and sample.valid}
+        feedback = {key: sample.value_si for key in self.session.config.actuators
+                    if (sample := frame.get(f"fb_{key}")) and sample.valid}
+        self.home.update_actuators(self.session.feedback if connected and not testing else feedback,
+                                   manual=manual_control and not hardware, targets=targets,
+                                   source="MEASURED" if hardware else "TEST_INPUT" if testing else "SIMULATED",
                                    enabled=manual_control and connected and state == SystemState.RUNNING and not testing)
         self.automatic_notice.setVisible(not manual_control)
         self.automatic_live.setText(json.dumps(self.control_status, indent=2) if not manual_control else "")
@@ -1208,6 +1292,8 @@ class MainWindow(QMainWindow):
         return self.circuit_data.custom_cycle(self.property_service)
 
     def current_calculation(self) -> CycleResult | None:
+        if self.run_modes.mode != RunMode.SIMULATION:
+            return self.circuit_data.model.cycle
         result = self.property_service.result
         if not self.session.measurements_fresh or result is None:
             return None

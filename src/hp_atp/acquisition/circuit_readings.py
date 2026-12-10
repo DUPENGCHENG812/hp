@@ -55,7 +55,7 @@ class CircuitReadings:
 
     def sensor_unit(self, node):
         channel = self.channels.get(node.sensor.display_channel)
-        return SENSOR_UNITS.get(node.kind) or (channel.unit_si if channel else "")
+        return getattr(node, "unit", "") or SENSOR_UNITS.get(node.kind) or (channel.unit_si if channel else "")
 
     def raw_sample(self, node, now):
         binding = node.sensor
@@ -68,8 +68,20 @@ class CircuitReadings:
             return {}
         roles = [node for node in diagram.layout.nodes if node.sensor and node.sensor.display_channel]
         counts = Counter(node.sensor.display_channel for node in roles)
-        return {node.sensor.display_channel: frame[node.id] for node in roles
-                if counts[node.sensor.display_channel] == 1 and node.id in frame}
+        selected = {}
+        for role in counts:
+            candidates = [node for node in roles if node.sensor.display_channel == role and node.id in frame]
+            canonical = next((frame[node.id] for node in candidates if node.id == role), None)
+            aliases = [frame[node.id] for node in candidates if node.id != role and frame[node.id].valid]
+            if canonical is not None and canonical.valid:
+                selected[role] = canonical
+            elif len(aliases) == 1:
+                selected[role] = aliases[0]
+            elif canonical is not None:
+                selected[role] = canonical
+            elif len(candidates) == 1:
+                selected[role] = frame[candidates[0].id]
+        return selected
 
     def with_test_inputs(self, diagram, actual, overrides):
         if diagram is None:
@@ -91,7 +103,10 @@ class CircuitReadings:
             self.history.clear()
         if diagram is None:
             return {}
-        self.device_samples = {key: value for key, value in self.device_samples.items() if now <= value[3]}
+        for key, value in tuple(self.device_samples.items()):
+            if now > value[3]:
+                del self.device_samples[key]
+                self.device_errors[key] = "stale"
         frame = {}
         for node in diagram.layout.nodes:
             binding = node.sensor
@@ -106,6 +121,9 @@ class CircuitReadings:
                 continue
             reading = self.raw_sample(node, now)
             if reading is None:
+                if hasattr(node, "period") and expected:
+                    frame[node.id] = Measurement(node.id, now, None, expected, origin, DataSource.MEASURED,
+                                                 self.connection_state(binding))
                 continue
             raw, unit, stamp, _ = reading
             if not expected:

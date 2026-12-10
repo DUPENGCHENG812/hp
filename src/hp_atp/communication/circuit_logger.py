@@ -18,16 +18,21 @@ class CircuitLogger:
         self.request = None
         self.next_read = 0.0
         self.profile = None
+        self.periods = {}
+        self.due = {}
 
     def configure(self, diagram):
         self.cancel()
         self.readings.clear_source("logger")
         units = {}
+        self.periods = {}
+        self.due.clear()
         if diagram is not None:
             for node in diagram.layout.nodes:
                 binding = node.sensor
                 if binding and binding.source == "logger" and binding.input_channel and binding.input_unit:
                     units.setdefault(binding.input_channel, set()).add(binding.input_unit)
+                    self.periods[binding.input_channel] = getattr(node, "period", 0.0)
         self.targets = tuple((address, next(iter(options))) for address, options in units.items() if len(options) == 1)
         self.index = 0
         self.next_read = 0
@@ -47,9 +52,16 @@ class CircuitLogger:
                 or not profile.host or not profile.port or not self.targets
                 or self.transport.active or now < self.next_read):
             return
-        self.next_read = now + 1
-        self.request = self.targets[self.index]
-        self.index = (self.index + 1) % len(self.targets)
+        for _ in self.targets:
+            target = self.targets[self.index]
+            self.index = (self.index + 1) % len(self.targets)
+            if now >= self.due.get(target[0], 0):
+                self.request = target
+                self.due[target[0]] = now + self.periods[target[0]]
+                break
+        else:
+            return
+        self.next_read = now + 0.1
         try:
             self.transport.submit(profile, read_command(HIOKI_READ_QUERY, self.request[0]))
         except (ConfigError, ValueError) as exc:
@@ -67,7 +79,7 @@ class CircuitLogger:
             except ValueError as exc:
                 status = str(exc)
             else:
-                lifetime = max(3, 2 * len(self.targets) * (1 + self.profile.timeout_ms / 1000))
+                lifetime = max(3, 2 * self.periods[address], 2 * len(self.targets) * self.profile.timeout_ms / 1000)
                 self.readings.set_device_value("logger", "", address, value, unit, datetime.now(UTC), lifetime)
                 return
         self.readings.clear_device_value("logger", "", address, status)

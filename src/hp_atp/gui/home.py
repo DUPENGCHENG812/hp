@@ -20,7 +20,6 @@ from hp_atp.gui.home_cards import ACTUATORS, DEFAULT_HEIGHTS, FANS, SECTIONS, Ac
 from hp_atp.gui.thermo import metric_display_units
 from hp_atp.gui.trend import TrendPage
 from hp_atp.models.circuit_analysis import PointDefinition, formula_variable, sensor_variable
-from hp_atp.models.measurement import DataSource
 
 # Presentation of the calculations implemented in thermodynamics.cycle.analyze.
 BUILTIN_DETAILS = {
@@ -250,9 +249,10 @@ class HomePage(QWidget):
             self.charts.setCurrentWidget(self.trend)
         self.workspace_scroll.ensureWidgetVisible(self.charts if self.stacked else self.sections["trend"])
 
-    def update_actuators(self, feedback, *, manual, enabled):
+    def update_actuators(self, feedback, *, manual, enabled, targets=None, source="SIMULATED"):
         for key, card in self.actuator_cards.items():
-            card.update_feedback(feedback.get(key), manual, enabled, self.airflow_formulas.get(key))
+            card.update_feedback(feedback.get(key), manual, enabled, self.airflow_formulas.get(key),
+                                 target=(targets or {}).get(key), source=source)
 
     def measurement_view(self):
         view = QTableView()
@@ -351,17 +351,24 @@ class HomePage(QWidget):
             if kind == "measurement":
                 binding = item.sensor
                 reading = frame.get(item.id)
-                source = "TEST_INPUT" if reading and reading.source == DataSource.TEST_INPUT else "MEASURED"
+                source = str(reading.source) if reading else "MEASURED"
                 unit = reading_service.sensor_unit(item)
                 channel = self.channels.get(binding.display_channel)
                 display = channel if channel and channel.unit_si == unit else None
+                preferred = getattr(item, "display_unit", "")
+                conversion_to_si = UNITS.get(preferred)
+                custom_display = conversion_to_si if conversion_to_si and conversion_to_si[0] == unit else None
                 if reading is not None:
                     stamp = reading.timestamp
                     if reading.valid:
                         value = reading.value_si
-                        if display:
+                        if custom_display:
+                            value = (value - custom_display[2]) / custom_display[1]
+                        elif display and not preferred:
                             value = value * display.scale + display.offset
-                if display:
+                if custom_display:
+                    unit = preferred
+                elif display and not preferred:
                     unit = display.display_unit
                 sample = reading_service.raw_sample(item, now)
                 if sample is not None:
@@ -375,7 +382,7 @@ class HomePage(QWidget):
                 if display and (display.scale, display.offset) != (1, 0):
                     conversion_text += f" → × {display.scale:g} + {display.offset:g} {unit}"
                 details.extend((("data_kind", tr(source)), ("sensor_type", tr(item.kind)),
-                                ("circuit_position", f"x={item.x:g}, y={item.y:g}"),
+                                ("circuit_position", f"x={item.x:g}, y={item.y:g}" if hasattr(item, "x") else "—"),
                                 ("connection", binding),
                                 ("communication_status", tr(reading_service.connection_state(binding))),
                                 ("device_logger_channel" if binding.source == "logger" else "channel",

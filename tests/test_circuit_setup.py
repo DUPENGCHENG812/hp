@@ -90,7 +90,7 @@ def test_first_start_requires_drawing_and_reopens_default(tmp_path, monkeypatch)
         app.processEvents()
         window.render()
         app.processEvents()
-        assert not window.home.metric_cards
+        assert "metric:sh" in window.home.metric_cards
         assert window.home.scroll.height() > 0
         assert not window.home.icon_values["status"].visibleRegion().isEmpty()
         assert window.home.workspace_scroll.geometry().bottom() < window.home.height()
@@ -258,7 +258,7 @@ def test_home_alarm_after_emergency_stop(tmp_path):
     try:
         assert window.home.icon_values["alarm"].tone == "success"
         assert not window.buttons["estop"].isEnabled()
-        assert not window.home.metric_cards
+        assert "metric:sh" in window.home.metric_cards
         window.simulation_button.click()
         window.session.start()
         window.refresh()

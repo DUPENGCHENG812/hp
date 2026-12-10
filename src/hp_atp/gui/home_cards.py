@@ -41,6 +41,9 @@ class ActuatorCard(QFrame):
         self.value.setObjectName("statusValue")
         self.value.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.value)
+        self.target = QLabel()
+        self.target.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.target)
         self.flow = None
         if key in FANS:
             self.flow = QLabel()
@@ -77,10 +80,12 @@ class ActuatorCard(QFrame):
         layout.addWidget(self.commands)
         self.update_feedback(None, True, False, None)
 
-    def update_feedback(self, value, manual, enabled, formula):
+    def update_feedback(self, value, manual, enabled, formula, *, target=None, source="SIMULATED"):
         valid = value is not None and isfinite(value) and self.spec is not None
         self.value.setText(f"{value:.6g} {self.spec.unit}".strip() if valid else "—")
-        self.value.setToolTip(self.tr("SIMULATED" if valid else "data_offline"))
+        self.value.setToolTip(self.tr(source if valid else "data_offline"))
+        target_text = f"{target:.6g} {self.spec.unit}".strip() if self.spec and target is not None else "—"
+        self.target.setText(f"{self.tr('setpoint')}  {target_text}")
         self.commands.setVisible(manual)
         self.commands.setEnabled(enabled and self.spec is not None)
         if not enabled:

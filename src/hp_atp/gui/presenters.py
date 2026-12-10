@@ -208,15 +208,16 @@ class CircuitPresenter:
         return True
 
     def update(self, *, session, property_service, want_diagram: bool, now: datetime,
-               overrides=None, test_generation=None):
+               overrides=None, test_generation=None, simulation=False, simulated=None):
         diagram = self.diagram
-        self.model.actual = self.readings.resolve(diagram, {}, False, now)
+        self.model.actual = self.readings.resolve(diagram, simulated or {}, simulation, now)
         self.model.frame = (self.model.actual if overrides is None else
                             self.readings.with_test_inputs(diagram, self.model.actual, overrides))
         roles = self.readings.by_role(diagram, self.model.frame)
         token = (self.model.generation, test_generation)
         property_service.update(
-            session.measurements, session.state == SystemState.RUNNING, want_diagram,
+            self.readings.by_role(diagram, self.model.frame) if simulation else {},
+            simulation and session.state == SystemState.RUNNING, want_diagram,
             (token, diagram.analysis.points, self.model.frame, roles, bool(roles)) if diagram else None,
         )
         self.model.cycle = None

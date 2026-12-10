@@ -29,8 +29,8 @@ def evaluate_protection(config, samples, issue=None):
 
 def circuit_protection(config, roles, frame, now, *, link_fault=False):
     """Evaluate the effective circuit frame using the existing software protection settings."""
-    invalid = any(not sample.valid for sample in frame.values()) or any(
-        sample.value_si is None or sample.value_si <= 0 or sample.unit_si != REQUIRED_UNITS[key]
+    invalid = any(sample.source == DataSource.TEST_INPUT and not sample.valid for sample in frame.values()) or any(
+        not sample.valid or sample.value_si is None or sample.value_si <= 0 or sample.unit_si != REQUIRED_UNITS[key]
         for key, sample in roles.items() if key in REQUIRED_UNITS
     )
     missing = link_fault or any(

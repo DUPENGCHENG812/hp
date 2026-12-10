@@ -28,6 +28,7 @@ htmlcov/
 *secrets*.json
 /settings.json
 /connections.json
+/measurements.json
 
 # Site-specific material and recordings
 runtime/

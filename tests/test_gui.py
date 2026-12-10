@@ -58,10 +58,10 @@ def test_window_starts_disconnected_and_simulation_can_be_toggled(tmp_path, monk
     assert session.state == SystemState.DISCONNECTED
     assert not session.measurements
     assert "SIMULATION" not in window.status.text()
-    assert not window.home.row_ids
+    assert "measurement:high" in window.home.row_ids
     assert not window.buttons["estop"].isEnabled()
     assert not window.experiment.controls["record_start"].isEnabled()
-    assert not window.home.metric_cards
+    assert "metric:sh" in window.home.metric_cards
     assert window.home.actuator_cards["compressor"].value.text() == "—"
     assert window.home.actuator_cards["eev"].value.text() == "—"
 
@@ -74,7 +74,7 @@ def test_window_starts_disconnected_and_simulation_can_be_toggled(tmp_path, monk
     assert window.home.actuator_cards["compressor"].value.text() == "31.5 Hz"
     assert window.home.actuator_cards["eev"].value.text() == "215 pulse"
     assert window.trend.buffer.series
-    assert not window.home.metric_cards
+    assert "metric:sh" in window.home.metric_cards
     window.experiment.fields["name"].setText("Simulation toggle")
     window.experiment.controls["record_start"].click()
     assert window.recorder.state == "recording"
@@ -82,7 +82,7 @@ def test_window_starts_disconnected_and_simulation_can_be_toggled(tmp_path, monk
     assert session.state == SystemState.DISCONNECTED
     assert not session.measurements
     assert "SIMULATION" not in window.status.text()
-    assert not window.home.row_ids
+    assert "measurement:high" in window.home.row_ids
     assert not window.trend.buffer.series
     assert window.recorder.state == "idle"
     assert not window.experiment.controls["record_start"].isEnabled()
@@ -293,22 +293,25 @@ def test_circuit_measurements_follow_real_bindings_and_show_row_details(tmp_path
         analysis = CircuitAnalysis(formulas=(selected, hidden), displayed_metrics=("ratio",))
         diagram = SavedCircuit("active", "Active", replace(template, nodes=(*template.nodes, high, low)), analysis)
         window.circuit_store.save(CircuitLibrary((diagram,), diagram.id))
+        window.measurements.path.unlink()
+        window.registry_ready = False
         window.reload_circuit()
+        window.mode_selector.setCurrentIndex(1)
         window.show()
         app.processEvents()
         home = window.home
-        assert home.row_ids == ["measurement:gauge", "measurement:return", "formula:ratio", "metric:ratio"]
+        assert home.row_ids[-4:] == ["measurement:gauge", "measurement:return", "formula:ratio", "metric:ratio"]
+        gauge, returning, formula, metric = (home.row_ids.index(key) for key in home.row_ids[-4:])
         assert window.channel_overview.model() is home.measurement_summary.model()
         window.refresh()
-        assert home.table.source.item(0, 4).text() == "—"
-        window.simulation_button.click()
-        assert home.table.source.item(0, 4).text() == "—"
+        assert home.table.source.item(gauge, 4).text() == "—"
+        assert home.table.source.item(gauge, 4).text() == "—"
         now = datetime.now(UTC)
         window.circuit_readings.set_device_value("logger", "", "CH1_1", 2, "V", now, 30)
         window.circuit_readings.set_device_value("logger", "", "CH1_2", 1, "MPa", now, 30)
         window.refresh()
-        assert home.table.source.item(0, 4).text() == "2"
-        assert home.table.source.item(2, 4).text() == "2"
+        assert home.table.source.item(gauge, 4).text() == "2"
+        assert home.table.source.item(formula, 4).text() == "2"
         if window.property_service.pending:
             window.property_service.pending[1].result(timeout=3)
         window.property_service.last = float("-inf")
@@ -316,9 +319,9 @@ def test_circuit_measurements_follow_real_bindings_and_show_row_details(tmp_path
         if window.property_service.pending:
             window.property_service.pending[1].result(timeout=3)
         window.sample()
-        assert home.table.source.item(3, 4).text() == "2"
+        assert home.table.source.item(metric, 4).text() == "2"
         summary = home.measurement_summary
-        details = summary.indexWidget(summary.model().index(0, 3))
+        details = summary.indexWidget(summary.model().index(gauge, 3))
         assert details.width() >= details.sizeHint().width()
         details.click()
         content = home.detail_text.toPlainText()
@@ -326,13 +329,13 @@ def test_circuit_measurements_follow_real_bindings_and_show_row_details(tmp_path
         home.measurement_details.reject()
         window.circuit_readings.clear_device_value("logger", "", "CH1_2")
         window.refresh()
-        assert home.table.source.item(2, 4).text() == "—"
-        assert home.table.source.item(3, 4).text() == "—"
+        assert home.table.source.item(formula, 4).text() == "—"
+        assert home.table.source.item(metric, 4).text() == "—"
         revised = replace(diagram, layout=replace(diagram.layout, nodes=(*template.nodes, replace(high, name="New gauge"))))
         window.circuit_store.save(CircuitLibrary((revised,), revised.id))
         window.check_circuit_file()
-        assert "measurement:return" not in home.row_ids
-        assert home.entries["measurement:gauge"][1] == "New gauge"
+        assert "measurement:return" in home.row_ids
+        assert home.entries["measurement:gauge"][1] == "Test gauge"
     finally:
         window.close()
 
@@ -354,20 +357,23 @@ def test_protection_mode_isolates_inputs_commands_and_recording(tmp_path, monkey
         diagram = SavedCircuit("test", "Test", replace(layout, nodes=(*layout.nodes, *nodes)),
                                CircuitAnalysis(monitor_limits=(rule,)))
         window.circuit_store.save(CircuitLibrary((diagram,), diagram.id))
+        window.measurements.path.unlink()
+        window.registry_ready = False
         window.reload_circuit()
+        window.mode_selector.setCurrentIndex(1)
+        window.open_protection_test()
         now = datetime.now(UTC)
         for index, (_, unit) in enumerate(roles):
             value = (session.config.high_pressure_pa * .5, session.config.low_pressure_pa * 1.5,
                      session.config.discharge_temperature_k * .8)[index]
             window.circuit_readings.set_device_value("logger", "", f"CH1_{index + 1}", value, unit, now, 30)
-        window.open_protection_test()
         test, dialog = window.protection_test, window.test_dialog
         assert test and dialog and session.state == SystemState.DISCONNECTED
         monkeypatch.setattr(session.client, "set_running", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError()))
         monkeypatch.setattr(window.recorder, "capture", lambda *args: (_ for _ in ()).throw(AssertionError()))
-        dialog.inputs.item(0, 2).setText(str(session.config.high_pressure_pa * 1.1))
-        dialog.inputs.item(1, 2).setText(str(session.config.low_pressure_pa * .5))
-        dialog.inputs.item(2, 2).setText(str(session.config.discharge_temperature_k * 1.1))
+        dialog.inputs.item(next(i for i, (node, _) in enumerate(dialog.nodes) if node.id == "high"), 2).setText(str(session.config.high_pressure_pa * 1.1))
+        dialog.inputs.item(next(i for i, (node, _) in enumerate(dialog.nodes) if node.id == "low"), 2).setText(str(session.config.low_pressure_pa * .5))
+        dialog.inputs.item(next(i for i, (node, _) in enumerate(dialog.nodes) if node.id == "discharge"), 2).setText(str(session.config.discharge_temperature_k * 1.1))
         dialog.apply()
         window.refresh()
         assert {"high", "low", "hot"} <= test.active.keys()
@@ -378,7 +384,7 @@ def test_protection_mode_isolates_inputs_commands_and_recording(tmp_path, monkey
         assert window.mode.text() == window.tr_key("test_mode")
         window.perform(session.connect)
         assert not session.connected
-        dialog.inputs.item(2, 2).setText("ERR")
+        dialog.inputs.item(next(i for i, (node, _) in enumerate(dialog.nodes) if node.id == "discharge"), 2).setText("ERR")
         dialog.apply()
         dialog.link.setChecked(True)
         window.refresh()

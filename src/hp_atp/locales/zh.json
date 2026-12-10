@@ -512,5 +512,14 @@
   "home_order_help": "拖动项目调整顺序",
   "home_stack_charts": "将趋势和 P-h 图叠放为标签",
   "home_formula_hint": "使用 rpm 的风量公式（留空清除）",
-  "home_command_accepted": "指令已受理"
+  "home_command_accepted": "指令已受理",
+  "measurement_registry": "测定项目及频道",
+  "measurement_group": "分组",
+  "measurement_display_unit": "显示单位",
+  "measurement_scale": "倍率",
+  "measurement_offset": "偏移量",
+  "measurement_period": "采集周期 (s)",
+  "measurement_up": "上移",
+  "measurement_down": "下移",
+  "circuit_duplicate_binding": "频道已绑定"
 }

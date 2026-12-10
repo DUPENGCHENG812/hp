@@ -55,7 +55,10 @@ class Recorder:
         *,
         calculation_settings: dict[str, object] | None = None,
         monitor_channels: dict[str, str] | None = None,
+        origin: str | None = None,
     ) -> Path:
+        if origin == "TEST":
+            raise ValueError("recording")
         if self.files:
             raise ValueError("recording")
         if not metadata.get("name", "").strip():
@@ -72,7 +75,7 @@ class Recorder:
             "simulation_settings": asdict(session.config),
             "calculation_settings": calculation_settings,
             **({"monitor_channels": monitor_channels} if monitor_channels is not None else {}),
-        }, origin="HARDWARE" if monitor_channels is not None else "SIMULATION", monitor=monitor_channels is not None)
+        }, origin=origin or ("HARDWARE" if monitor_channels is not None else "SIMULATION"), monitor=monitor_channels is not None)
         self.monitor_channels = dict(monitor_channels) if monitor_channels is not None else None
         self.mark = self.clock()
         self.window_start = self.utcnow()

@@ -21,11 +21,12 @@ from hp_atp.gui.components import SectionHeader
 
 
 class ExperimentPage(QWidget):
-    def __init__(self, tr, recorder, session, trend, calculation_context, *, current_fluid=None, monitor_catalog=None, test_active=None):
+    def __init__(self, tr, recorder, session, trend, calculation_context, *, current_fluid=None, monitor_catalog=None, test_active=None, run_mode=None):
         super().__init__()
         self.tr, self.recorder, self.session, self.trend = tr, recorder, session, trend
         self.calculation_context = calculation_context
         self.monitor_catalog = monitor_catalog or dict
+        self.run_mode = run_mode
         self.test_active = test_active or (lambda: False)
         self.selected_monitor = None
         self.current_fluid = current_fluid if current_fluid is not None else lambda: "R744"
@@ -97,8 +98,11 @@ class ExperimentPage(QWidget):
     def can_start(self):
         if self.test_active():
             return False
+        if self.run_mode is not None and self.run_mode() == "Simulation" and not self.session.connected:
+            return False
         if self.selected_monitor is None:
-            return self.session.connected
+            return self.session.connected or (self.run_mode is not None and self.run_mode() == "Hardware"
+                                              and bool(self.monitor_catalog()))
         return bool(set(self.selected_monitor).intersection(self.monitor_catalog()))
 
     def choose_monitor_channels(self):
@@ -145,10 +149,13 @@ class ExperimentPage(QWidget):
         catalog = self.monitor_catalog()
         selected = ({key: catalog[key] for key in self.selected_monitor if key in catalog}
                     if self.selected_monitor is not None else None)
+        if selected is None and self.run_mode is not None and self.run_mode() == "Hardware":
+            selected = catalog
         self.recorder.start(
             {key: field.text() for key, field in self.fields.items()},
             self.session,
             calculation_settings=self.calculation_context(), monitor_channels=selected,
+            origin=self.run_mode().value.upper() if self.run_mode is not None else None,
         )
         self.reload()
 

@@ -512,5 +512,14 @@
   "home_order_help": "Drag items to reorder",
   "home_stack_charts": "Stack trend and P-h as tabs",
   "home_formula_hint": "Airflow formula using rpm (blank clears)",
-  "home_command_accepted": "Command accepted"
+  "home_command_accepted": "Command accepted",
+  "measurement_registry": "Measurement items and channels",
+  "measurement_group": "Group",
+  "measurement_display_unit": "Display unit",
+  "measurement_scale": "Scale",
+  "measurement_offset": "Offset",
+  "measurement_period": "Period (s)",
+  "measurement_up": "Move up",
+  "measurement_down": "Move down",
+  "circuit_duplicate_binding": "Channel is already assigned"
 }
