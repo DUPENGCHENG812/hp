@@ -263,3 +263,20 @@ def test_control_worker_exception_stops_session(run, monkeypatch):
     assert session.alarm == "control_exception"
     assert not session.client.running
     assert not session.queue
+
+
+def test_sampling_runtime_preserves_test_and_hardware_io_isolation():
+    from types import SimpleNamespace
+
+    from hp_atp.acquisition.runtime import poll_inputs, simulation_frame
+    from hp_atp.core.run_mode import RunMode
+
+    calls = []
+    session = SimpleNamespace(tick=lambda **kwargs: calls.append(("tick", kwargs["dispatch"])))
+    logger = SimpleNamespace(poll=lambda: calls.append(("poll",)))
+    poll_inputs(session, logger, RunMode.TEST, RunMode.HARDWARE, logger_debug=False, testing=True)
+    assert calls == [("poll",)]
+    calls.clear()
+    poll_inputs(session, logger, RunMode.SIMULATION, RunMode.SIMULATION, logger_debug=False, testing=False)
+    assert calls == [("tick", False)]
+    assert simulation_frame(session, RunMode.HARDWARE) == {}

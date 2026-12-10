@@ -167,6 +167,7 @@ class CircuitReadModel:
     frame: dict = field(default_factory=dict)
     formulas: dict = field(default_factory=dict)
     points: dict = field(default_factory=dict)
+    roles: dict = field(default_factory=dict)
     generation: int = 0
     actual: dict = field(default_factory=dict)
     cycle: CycleResult | None = None
@@ -218,7 +219,7 @@ class CircuitPresenter:
             overrides = {key: value for key, value in overrides.items()
                          if key not in AIRFLOW_CHANNELS.values()}
             self.model.frame = self.readings.with_test_inputs(diagram, self.model.actual, overrides)
-        roles = self.readings.by_role(diagram, self.model.frame)
+        roles = self.model.roles = self.readings.by_role(diagram, self.model.frame)
         token = (self.model.generation, test_generation)
         property_service.update(
             roles if simulation else {},
