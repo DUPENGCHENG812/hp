@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 import socket
 from threading import Event, Thread
-from time import monotonic
+from time import perf_counter as monotonic
 
 from hp_atp.communication.devices import DeviceSample, DeviceSnapshot, LinkState
 from hp_atp.communication.logger_console import HIOKI_READ_QUERY, MAX_RESPONSE, parse_value, read_command

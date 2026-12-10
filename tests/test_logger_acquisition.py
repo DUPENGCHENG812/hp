@@ -63,7 +63,8 @@ def test_persistent_logger_poll_is_independent_of_qt(count):
             wait_for(lambda: len(manager.snapshot("logger").update_ms) == count)
             state = manager.snapshot("logger")
             assert state.state == LinkState.RECEIVING
-            assert state.sweep_ms and state.response_ms is not None
+            assert state.sweep_ms is not None and state.sweep_ms >= 0
+            assert state.response_ms is not None and state.response_ms >= 0
             assert all(value.measured_at is None for _, value in state.values)
             assert calls["connect"] == 1
         finally:
