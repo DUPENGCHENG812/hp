@@ -257,3 +257,47 @@ def test_diagnostic_export_includes_devices_and_runtime_queues(tmp_path, monkeyp
         assert report["runtime"]["devices"]["LR8450"]["state"] == "unconfigured"
     finally:
         window.close()
+
+
+def test_control_requests_bypass_full_ordinary_queue():
+    from threading import Event
+
+    from hp_atp.core.runtime_thread import RuntimeThread
+
+    entered, release = Event(), Event()
+    order = []
+
+    class Model:
+        def snapshot(self):
+            return {"observed_at": None}
+
+        def step(self):
+            pass
+
+        def block(self):
+            entered.set()
+            assert release.wait(2)
+
+        def normal(self):
+            order.append("normal")
+
+        def setpoint(self):
+            order.append("setpoint")
+
+        def close(self):
+            pass
+
+    engine = RuntimeThread(Model(), .05, capacity=1)
+    try:
+        engine.submit("block")
+        assert entered.wait(1)
+        normal = engine.submit("normal")
+        control = engine.submit("setpoint")
+        assert engine.queue_length == 2
+        release.set()
+        control.result(timeout=2)
+        normal.result(timeout=2)
+        assert order == ["setpoint", "normal"]
+    finally:
+        release.set()
+        engine.close()

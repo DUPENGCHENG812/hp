@@ -13,6 +13,7 @@ class RuntimeThread:
         self.model, self.interval, self.capacity = model, interval, capacity
         self._condition = Condition()
         self._requests = deque()
+        self._controls = deque()
         self._events = deque(maxlen=128)
         self.dropped_view_frames = 0
         self._urgent = None
@@ -29,10 +30,11 @@ class RuntimeThread:
 
     def submit(self, operation, *args, **kwargs):
         with self._condition:
-            if self._closing or self._emergency or self._urgent or len(self._requests) >= self.capacity:
+            queue = self._controls if operation in ("setpoint", "control_action", "switch") else self._requests
+            if self._closing or self._emergency or self._urgent or len(queue) >= self.capacity:
                 raise ValueError("runtime_busy")
             future = Future()
-            self._requests.append((future, operation, args, kwargs))
+            queue.append((future, operation, args, kwargs))
             self._condition.notify()
             return future
 
@@ -50,9 +52,8 @@ class RuntimeThread:
         with self._condition:
             if self._closing:
                 return
-            for future, *_ in self._requests:
-                future.cancel()
-            self._requests.clear()
+            self._cancel(self._controls)
+            self._cancel(self._requests)
             if not self._emergency:
                 self._urgent = operation
                 self._emergency = emergency
@@ -64,15 +65,11 @@ class RuntimeThread:
             self._events.clear()
             return events
 
-    def _cancel_control_requests(self):
-        keep = deque()
-        for request in self._requests:
-            future, operation, *_ = request
-            if operation in ("setpoint", "control_action"):
-                future.cancel()
-            else:
-                keep.append(request)
-        self._requests = keep
+    @staticmethod
+    def _cancel(requests):
+        for future, *_ in requests:
+            future.cancel()
+        requests.clear()
 
     def _publish(self, *, event=False):
         snapshot = self.model.snapshot()
@@ -82,7 +79,7 @@ class RuntimeThread:
             if self._snapshot.get("epoch") != snapshot.get("epoch") or (
                 old_state != state and state in (SystemState.FAULT, SystemState.EMERGENCY_STOP)
             ):
-                self._cancel_control_requests()
+                self._cancel(self._controls)
             self._snapshot = snapshot
             if event and snapshot["observed_at"] is not None:
                 if len(self._events) == self._events.maxlen:
@@ -96,13 +93,14 @@ class RuntimeThread:
             while True:
                 with self._condition:
                     while (not self._closing and self._urgent is None
-                           and not self._requests and monotonic() < deadline):
+                           and not self._controls and not self._requests and monotonic() < deadline):
                         self._condition.wait(deadline - monotonic())
                     if self._closing:
                         break
                     urgent, self._urgent = self._urgent, None
                     tick = monotonic() >= deadline
-                    request = self._requests.popleft() if not urgent and not tick and self._requests else None
+                    queue = self._controls or self._requests
+                    request = queue.popleft() if not urgent and not tick and queue else None
                 if urgent:
                     self._run_cycle(urgent)
                     with self._condition:
@@ -139,13 +137,12 @@ class RuntimeThread:
     def close(self):
         with self._condition:
             self._closing = True
-            for future, *_ in self._requests:
-                future.cancel()
-            self._requests.clear()
+            self._cancel(self._controls)
+            self._cancel(self._requests)
             self._condition.notify()
         self._thread.join()
 
     @property
     def queue_length(self):
         with self._condition:
-            return len(self._requests)
+            return len(self._requests) + len(self._controls)
