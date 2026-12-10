@@ -1,7 +1,7 @@
 """Resolve circuit sensor readings without feeding the equipment control session."""
 
 from bisect import bisect_right
-from collections import Counter, deque
+from collections import deque
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from math import isfinite
@@ -80,11 +80,12 @@ class CircuitReadings:
     def by_role(diagram, frame):
         if diagram is None:
             return {}
-        roles = [node for node in diagram.layout.nodes if node.sensor and node.sensor.display_channel]
-        counts = Counter(node.sensor.display_channel for node in roles)
+        by_channel = {}
+        for node in diagram.layout.nodes:
+            if node.sensor and node.sensor.display_channel and node.id in frame:
+                by_channel.setdefault(node.sensor.display_channel, []).append(node)
         selected = {}
-        for role in counts:
-            candidates = [node for node in roles if node.sensor.display_channel == role and node.id in frame]
+        for role, candidates in by_channel.items():
             canonical = next((frame[node.id] for node in candidates if node.id == role), None)
             aliases = [frame[node.id] for node in candidates if node.id != role and frame[node.id].valid]
             if canonical is not None and canonical.valid:
@@ -183,10 +184,11 @@ class CircuitReadings:
         return rate if isfinite(rate) else None
 
 
-def flash_points(definitions, readings, backend):
+def flash_points(definitions, readings, backend, *, flash_state=None):
     result = {}
     if backend is None:
         return result
+    flash_state = flash_state or backend.flash
     for point in definitions:
         pressure = readings.get(point.pressure)
         temperature = readings.get(point.temperature)
@@ -196,7 +198,7 @@ def flash_points(definitions, readings, backend):
                 or pressure.origin != temperature.origin):
             continue
         try:
-            properties = backend.flash("PT", pressure.value_si, temperature.value_si)
+            properties = flash_state("PT", pressure.value_si, temperature.value_si)
         except (PropertyError, OSError, ValueError):
             continue
         result[point.key] = (properties, max(pressure.timestamp, temperature.timestamp))

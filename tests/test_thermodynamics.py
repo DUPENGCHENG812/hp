@@ -191,3 +191,42 @@ def test_applying_settings_waits_for_running_cycle_and_clears_old_result(monkeyp
         assert worker.result.metrics["approach"].value == 8
     finally:
         worker.close()
+
+
+def test_property_job_shares_exact_flashes_without_reusing_old_frames():
+    from dataclasses import replace
+
+    from hp_atp.acquisition.circuit_readings import flash_points
+    from hp_atp.models.circuit_analysis import PointDefinition
+    from hp_atp.thermodynamics.service import PropertyService
+
+    class CountingBackend(FixtureProperties):
+        def __init__(self):
+            self.calls = []
+
+        def flash(self, pair, a, b):
+            self.calls.append((pair, a, b))
+            return super().flash(pair, a, b)
+
+    readings = samples()
+    points = (PointDefinition("suction", "Compressor inlet", "low", "suction"),)
+    baseline = CountingBackend()
+    expected_legacy = analyze(readings, baseline, False)
+    expected_points = flash_points(points, readings, baseline)
+    expected_cycle = analyze(readings, baseline, True)
+    backend = CountingBackend()
+    worker = PropertyService(PropertyConfig(), factory=lambda _: backend)
+    try:
+        worker.pending[1].result(timeout=2)
+        legacy, (custom, token), (cycle, _, _) = worker._analyze_all(
+            readings, False, None, ("first", points, readings, readings, True))
+        assert (legacy, custom, cycle, token) == (expected_legacy, expected_points, expected_cycle, "first")
+        assert len(backend.calls) == len(set(baseline.calls)) < len(baseline.calls)
+        backend.calls.clear()
+        invalid = {**readings, "suction": replace(readings["suction"], value_si=None, invalid_reason="stale")}
+        _, (custom, _), (cycle, _, _) = worker._analyze_all(invalid, True, None, ("next", points, invalid, invalid, True))
+        assert not custom
+        assert cycle.metrics["sh"].value is None
+        assert backend.calls
+    finally:
+        worker.close()

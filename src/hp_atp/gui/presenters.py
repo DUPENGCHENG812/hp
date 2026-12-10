@@ -221,7 +221,7 @@ class CircuitPresenter:
         roles = self.readings.by_role(diagram, self.model.frame)
         token = (self.model.generation, test_generation)
         property_service.update(
-            self.readings.by_role(diagram, self.model.frame) if simulation else {},
+            roles if simulation else {},
             simulation and session.state == SystemState.RUNNING, want_diagram,
             (token, diagram.analysis.points, self.model.frame, roles, bool(roles)) if diagram else None,
         )

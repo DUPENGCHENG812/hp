@@ -3,6 +3,7 @@
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
+from functools import cache
 from time import monotonic
 
 from hp_atp.thermodynamics.config import PropertyConfig
@@ -112,8 +113,8 @@ class PropertyService:
             self.diagram_cache = build_diagram(self.backend, self.cancel)
         return self.diagram_cache
 
-    def _analyze(self, readings, running, approach):
-        result = analyze(readings, self.backend, running, approach)
+    def _analyze(self, readings, running, approach, flash):
+        result = analyze(readings, self.backend, running, approach, flash_state=flash)
         failures = {point.reason for point in result.points.values()
                     if point.reason and point.reason.startswith("REFPROP ") and point.reason != "REFPROP unavailable"}
         for message in sorted(failures):
@@ -121,12 +122,17 @@ class PropertyService:
         return result
 
     def _analyze_all(self, readings, running, approach, circuit):
-        legacy = self._analyze(readings, running, approach)
+        # Share exact native inputs within this worker job only. Results keep
+        # each consumer's own timestamp, validity, and running-state semantics.
+        flash = cache(self.backend.flash) if self.backend is not None else None
+        legacy = self._analyze(readings, running, approach, flash)
         if circuit is None:
             return legacy, ({}, None), None
         token, definitions, frame, roles, measured_running = circuit
-        return (legacy, (flash_points(definitions, frame, self.backend), token),
-                (self._analyze(roles, measured_running, approach), token, roles))
+        points = flash_points(definitions, frame, self.backend, flash_state=flash)
+        cycle = legacy if running == measured_running and readings == roles else self._analyze(
+            roles, measured_running, approach, flash)
+        return legacy, (points, token), (cycle, token, roles)
 
     def update(self, readings, running, want_diagram, circuit=None):
         now = monotonic()

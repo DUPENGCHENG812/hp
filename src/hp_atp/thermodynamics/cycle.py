@@ -51,9 +51,10 @@ class CycleResult:
 
 def analyze(
     samples: dict[str, Measurement], backend: PropertyBackend | None,
-    running: bool, approach: tuple[str, str] | None = None,
+    running: bool, approach: tuple[str, str] | None = None, *, flash_state=None,
 ) -> CycleResult:
     source = backend.source if backend else DataSource.DERIVED
+    flash_state = (flash_state or backend.flash) if backend else None
 
     def get(key):
         item = samples.get(key)
@@ -62,7 +63,7 @@ def analyze(
     def flash(pair: Pair, a, b) -> Properties | None:
         if backend and a is not None and b is not None:
             try:
-                return backend.flash(pair, a, b)
+                return flash_state(pair, a, b)
             except PropertyError:
                 return None
         return None
@@ -81,7 +82,7 @@ def analyze(
             reason = unavailable if state is None else None
         elif backend and pressure is not None and temperature is not None:
             try:
-                state = backend.flash("PT", pressure, temperature)
+                state = flash_state("PT", pressure, temperature)
             except PropertyError as exc:
                 reason = str(exc)
         else:
