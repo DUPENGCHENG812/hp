@@ -17,7 +17,7 @@ from hp_atp.core.protection import REQUIRED_UNITS, circuit_protection, execute_p
 from hp_atp.core.protection_test import ProtectionTest
 from hp_atp.core.run_mode import RunMode, RunModeManager
 from hp_atp.core.state_machine import SystemState
-from hp_atp.gui.presenters import CircuitPresenter
+from hp_atp.acquisition.processing import CircuitPresenter
 
 log = logging.getLogger(__name__)
 ACTIVE = {SystemState.RUNNING, SystemState.STOPPING}
@@ -354,7 +354,7 @@ class ExperimentRuntime:
                                       now=now, overrides=test.inputs if test else None,
                                       test_generation=(self.test_id, test.generation) if test else None,
                                       simulation=mode == RunMode.SIMULATION, simulated=simulation_frame(session, mode),
-                                      airflow_formulas=self.airflow)
+                                      airflow_formulas=self.airflow, max_skew=session.config.stale_after_s)
         if mode == RunMode.SIMULATION:
             result = self.properties.result
             stamp = result.timestamp if result else None
@@ -436,7 +436,8 @@ class ExperimentRuntime:
                                "dispatched": frozen(session.dispatched), "latest": frozen(session.latest),
                                "measurements": frozen(session.measurements), "history": tuple(session.history),
                                "thresholds": frozen({key: frozen(value) for key, value in session.safety.thresholds.items()}),
-                               "automatic": self.automatic.state if self.automatic else None}),
+                               "automatic": self.automatic.state if self.automatic else None,
+                               "queued": len(session.queue), "active_request": session.active is not None}),
             "record": frozen({"state": r.state, "started_at": r.started_at, "duration_since_start": r.duration_since_start,
                               "monitor_channels": frozen(r.monitor_channels) if r.monitor_channels is not None else None,
                               "path": record_path, "queue": r.files.queue_length if r.files else 0,

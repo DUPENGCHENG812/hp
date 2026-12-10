@@ -141,8 +141,9 @@ class PropertyService:
         legacy = self._analyze(readings, running, approach, flash)
         if circuit is None:
             return legacy, ({}, None), None
-        token, definitions, frame, roles, measured_running = circuit
-        points = flash_points(definitions, frame, self.backend, flash_state=flash)
+        token, definitions, frame, roles, measured_running, *options = circuit
+        points = flash_points(definitions, frame, self.backend, flash_state=flash,
+                              max_skew=options[0] if options else None)
         cycle = legacy if running == measured_running and readings == roles else self._analyze(
             roles, measured_running, approach, flash)
         return legacy, (points, token), (cycle, token, roles)

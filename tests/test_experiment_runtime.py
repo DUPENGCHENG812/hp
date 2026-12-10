@@ -28,8 +28,19 @@ def test_production_runtime_samples_and_stops_while_gui_is_blocked(tmp_path, blo
                       monitor_channels={"measurement:high": "High pressure"})
         engine.invoke("setpoint", "compressor", 30.)
         baseline = engine.snapshot["sequence"]
-        fault_at = monotonic() + .05
-        timer = Timer(.05, lambda: engine.invoke("inject", fault))
+        stops = []
+
+        def inject_and_observe():
+            fault_at = monotonic()
+            engine.invoke("inject", fault)
+            deadline = fault_at + 2
+            while monotonic() < deadline:
+                if engine.snapshot["session"]["alarm"] == reason:
+                    stops.append((monotonic() - fault_at) * 1000)
+                    return
+                sleep(.002)
+
+        timer = Timer(.05, inject_and_observe)
         timer.start()
         sleep(blocked)  # The GUI thread cannot process any Qt timer or event.
         timer.join()
@@ -37,11 +48,11 @@ def test_production_runtime_samples_and_stops_while_gui_is_blocked(tmp_path, blo
         assert snapshot["sequence"] >= baseline + int(blocked / .1) - 2
         assert snapshot["session"]["state"] == SystemState.FAULT
         assert snapshot["session"]["alarm"] == reason
-        observations = [event[4] for event in engine.take_events()]
-        assert observations and any(snapshot["session"]["history"])
-        assert engine.model.session.queue == engine.model.session.queue.__class__()
-        assert engine.model.session.active is None
-        assert monotonic() >= fault_at
+        assert engine.take_events() and snapshot["session"]["history"]
+        assert snapshot["session"]["queued"] == 0
+        assert not snapshot["session"]["active_request"]
+        assert stops and stops[0] < 500
+        print(f"GUI block {blocked}s, {reason} stopped in {stops[0]:.2f}ms; queue cleared")
         assert snapshot["record"]["state"] == "recording"
     finally:
         window.close()
@@ -70,3 +81,93 @@ def test_real_window_mode_isolation_and_test_input_commands(tmp_path):
     finally:
         window.close()
         app.processEvents()
+
+
+def test_stop_bypasses_full_runtime_mailbox_and_cancels_unstarted_operations():
+    from threading import Event
+
+    from hp_atp.core.runtime_thread import RuntimeThread
+
+    entered, release, stopped = Event(), Event(), Event()
+    commands = []
+
+    class Model:
+        def snapshot(self):
+            return {"observed_at": None}
+
+        def step(self):
+            pass
+
+        def block(self):
+            entered.set()
+            assert release.wait(3)
+
+        def normal(self):
+            commands.append("normal")
+
+        def emergency_stop(self):
+            commands.append("emergency")
+            stopped.set()
+
+        def close(self):
+            pass
+
+    engine = RuntimeThread(Model(), .05, capacity=2)
+    try:
+        engine.submit("block")
+        assert entered.wait(2)
+        a, b = engine.submit("normal"), engine.submit("normal")
+        with pytest.raises(ValueError, match="runtime_busy"):
+            engine.submit("normal")
+        engine.stop_now("emergency_stop", emergency=True)
+        assert a.cancelled() and b.cancelled()
+        release.set()
+        assert stopped.wait(2)
+        assert commands == ["emergency"]
+    finally:
+        release.set()
+        engine.close()
+
+
+def test_slow_csv_drain_and_write_failure_do_not_block_runtime_protection(tmp_path, monkeypatch):
+    from threading import Event
+
+    from hp_atp.storage.experiment_files import ExperimentFiles
+
+    entered, release = Event(), Event()
+
+    def fail_after_slow_disk(self, _name, _rows):
+        entered.set()
+        assert release.wait(4)
+        raise OSError("synthetic slow disk failure")
+
+    monkeypatch.setattr(ExperimentFiles, "_write", fail_after_slow_disk)
+    _app = QApplication.instance() or QApplication([])
+    settings = replace(ConfigManager.defaults(), data_directory=str(tmp_path / "records"))
+    config = replace(SimulationConfig.load(), sample_ms=100)
+    window = MainWindow(settings, SimulationSession(MockClient(config)), tmp_path / "refprop.json", background=True)
+    engine = window.engine
+    try:
+        window.toggle_simulation()
+        engine.invoke("control_action", "start", "manual")
+        engine.invoke("recorder_start", {"name": "slow disk"}, origin="SIMULATION",
+                      monitor_channels={"measurement:high": "High pressure"})
+        assert entered.wait(3)
+        started = monotonic()
+        engine.invoke("recorder_stop")
+        assert monotonic() - started < .5
+        assert engine.snapshot["record"]["finalizing"]
+        engine.invoke("inject", "high")
+        deadline = monotonic() + 1
+        while engine.snapshot["session"]["alarm"] != "high" and monotonic() < deadline:
+            sleep(.01)
+        assert engine.snapshot["session"]["alarm"] == "high"
+        assert engine.snapshot["record"]["finalizing"]
+        release.set()
+        deadline = monotonic() + 1
+        while not engine.snapshot["record"]["error"] and monotonic() < deadline:
+            sleep(.01)
+        assert "synthetic slow disk failure" in engine.snapshot["record"]["error"]
+    finally:
+        release.set()
+        window.close()

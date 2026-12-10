@@ -193,7 +193,7 @@ class CircuitReadings:
         return rate if isfinite(rate) else None
 
 
-def flash_points(definitions, readings, backend, *, flash_state=None):
+def flash_points(definitions, readings, backend, *, flash_state=None, max_skew=None):
     result = {}
     if backend is None:
         return result
@@ -204,7 +204,9 @@ def flash_points(definitions, readings, backend, *, flash_state=None):
         if (not pressure or not temperature or not pressure.valid or not temperature.valid
                 or pressure.unit_si != "Pa" or temperature.unit_si != "K"
                 or pressure.value_si <= 0 or temperature.value_si <= 0
-                or pressure.origin != temperature.origin):
+                or pressure.origin != temperature.origin
+                or (max_skew is not None and DataSource.TEST_INPUT not in (pressure.source, temperature.source)
+                    and abs((pressure.timestamp - temperature.timestamp).total_seconds()) >= max_skew)):
             continue
         try:
             properties = flash_state("PT", pressure.value_si, temperature.value_si)

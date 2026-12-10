@@ -233,3 +233,17 @@ def test_property_job_shares_exact_flashes_without_reusing_old_frames():
         assert backend.calls
     finally:
         worker.close()
+
+
+def test_live_flash_rejects_cross_device_timestamp_skew():
+    from dataclasses import replace
+    from datetime import timedelta
+
+    from hp_atp.acquisition.circuit_readings import flash_points
+    from hp_atp.models.circuit_analysis import PointDefinition
+
+    pairs = (PointDefinition("example", "Inlet", "low", "suction"),)
+    frame = samples()
+    frame["suction"] = replace(frame["suction"], timestamp=frame["low"].timestamp - timedelta(seconds=5))
+    assert not flash_points(pairs, frame, FixtureProperties(), max_skew=2)
+    assert flash_points(pairs, frame, FixtureProperties(), max_skew=6)

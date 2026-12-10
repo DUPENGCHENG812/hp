@@ -24,4 +24,5 @@ def control_values(samples, now, max_age, mode):
             if role in CONTROL_UNITS and sample.valid and sample.value_si is not None
             and sample.unit_si == CONTROL_UNITS[role] and (sample.origin, sample.source) in allowed
             and (sample.source == DataSource.TEST_INPUT
-                 or 0 <= (now - sample.timestamp).total_seconds() < max_age)}
+                 or (0 <= (now - sample.timestamp).total_seconds() < max_age
+                     and (sample.received_at is None or 0 <= (now - sample.received_at).total_seconds() < max_age)))}
