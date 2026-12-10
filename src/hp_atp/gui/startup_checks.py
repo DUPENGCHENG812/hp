@@ -21,9 +21,10 @@ class CheckRow:
 class StartupChecks(QObject):
     changed = Signal()
 
-    def __init__(self, profiles, parent=None) -> None:
+    def __init__(self, profiles, parent=None, *, logger_busy=lambda: False) -> None:
         super().__init__(parent)
         self.profiles = profiles
+        self.logger_busy = logger_busy
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="startup-com")
         self.future = None
         self.boards = ()
@@ -31,12 +32,24 @@ class StartupChecks(QObject):
         self.poll.timeout.connect(self.update_com)
         self.refprop = CheckRow("REFPROP", "device_checking", "pending")
         self.rows = {}
+        self.runtime_rows = ()
         self.network = {key: InstrumentCheck(self) for key in ("device_logger", "device_meter")}
         for key, probe in self.network.items():
             probe.finished.connect(lambda status, detail, device=key: self.network_result(device, status, detail))
 
     def snapshot(self):
-        return (self.refprop, *self.rows.values())
+        return (self.refprop, *self.rows.values(), *self.runtime_rows)
+
+    def update_runtime(self, devices):
+        names = {"logger": "LR8450", "meter": "WT1806R", "simulation": "Simulation"}
+        tones = {"receiving": "success", "connected": "primary", "connecting": "pending",
+                 "reconnecting": "warning", "timeout": "danger", "error": "danger"}
+        rows = tuple(CheckRow(name, "link_" + devices[key].state,
+                              tones.get(devices[key].state, "neutral"))
+                     for key, name in names.items() if key in devices)
+        if rows != self.runtime_rows:
+            self.runtime_rows = rows
+            self.changed.emit()
 
     def device_snapshot(self) -> tuple[tuple[str, CheckRow], ...]:
         boards = tuple((
@@ -76,7 +89,9 @@ class StartupChecks(QObject):
             self.future = self.worker.submit(serial_ports)
             self.poll.start()
         for key, profile in (("device_logger", profiles.logger), ("device_meter", profiles.meter)):
-            if profile.transport == "tcp" and profile.host and profile.port:
+            if key == "device_logger" and self.logger_busy():
+                self.rows[key] = CheckRow(key, "logger_acquisition_busy", "primary")
+            elif profile.transport == "tcp" and profile.host and profile.port:
                 self.rows[key] = CheckRow(key, "device_checking", "pending", f"{profile.host}:{profile.port}")
                 self.network[key].start(replace(profile, timeout_ms=min(profile.timeout_ms, 3000)))
             elif profile.transport == "tcp":

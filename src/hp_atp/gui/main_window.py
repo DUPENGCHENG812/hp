@@ -134,7 +134,7 @@ class MainWindow(QMainWindow):
         self.circuit_stamp = None
         self.circuit_watch = QTimer(self, interval=1000)
         self.circuit_watch.timeout.connect(self.check_circuit_file)
-        self.startup_checks = StartupChecks(self.connection_store, self)
+        self.startup_checks = StartupChecks(self.connection_store, self, logger_busy=self.logger_busy)
         resource = files("hp_atp").joinpath("locales", f"{settings.language}.json")
         self.labels = json.loads(resource.read_text(encoding="utf-8"))
         self.measurements = MeasurementRegistry(self.paths.settings.with_name("measurements.json"), self.channels,
@@ -158,7 +158,7 @@ class MainWindow(QMainWindow):
         )
         manager = config_manager if config_manager is not None else ConfigManager(self.paths.settings)
         self.language_settings = LanguageSettings(self.tr_key, manager, settings.language)
-        self.diagnostic_panel = DiagnosticsPanel(self.tr_key, self.diagnostics, self.diagnostic_status)
+        self.diagnostic_panel = DiagnosticsPanel(self.tr_key, self.diagnostics, self.diagnostic_status, self.device_diagnostics)
         self.settings_hub = SettingsHub(
             self.tr_key, self.language_settings, StorageSettings(self.tr_key, manager, settings), self.settings_page,
             self.open_connection_settings, self.open_circuit_library, self.startup_checks, self.open_analysis_settings,
@@ -312,9 +312,10 @@ class MainWindow(QMainWindow):
         self.timer.stop()
         readings = CircuitReadings(self.channels)
         self.circuit_logger.readings = readings
+        labels = dict(self.labels)
         model = ExperimentRuntime(session, self.recorder, self.property_service, readings,
                                   self.circuit_logger, self.diagnostics, self.stability.settings,
-                                  lambda key: self.labels.get(key, key))
+                                  lambda key: labels.get(key, key))
         model.test_path = self.paths.settings.with_name("protection-test.jsonl")
         model.configure(self.measurements.view(), self.monitor_catalog())
         self.engine = RuntimeThread(model, session.config.sample_ms / 1000)
@@ -503,7 +504,8 @@ class MainWindow(QMainWindow):
     def open_connection_settings(self) -> None:
         if self.protection_test is not None:
             return
-        dialog = ConnectionDialog(self.tr_key, self.connection_store, self, bind_sensor=self.open_device_binding)
+        dialog = ConnectionDialog(self.tr_key, self.connection_store, self, bind_sensor=self.open_device_binding,
+                                  logger_busy=self.logger_busy)
         result = dialog.exec()
         if result == QDialog.DialogCode.Accepted:
             self.startup_checks.start()
@@ -529,7 +531,7 @@ class MainWindow(QMainWindow):
                    *((board.name, ("board", board.identifier)) for board in profiles.boards))
 
         def test_device():
-            connections = ConnectionDialog(self.tr_key, self.connection_store, dialog)
+            connections = ConnectionDialog(self.tr_key, self.connection_store, dialog, logger_busy=self.logger_busy)
             connections.tabs.setCurrentIndex({"board": 0, "logger": 1, "meter": 2}.get(dialog.selected_device()[0], 0))
             if connections.exec() == QDialog.DialogCode.Accepted:
                 self.startup_checks.start()
@@ -1331,6 +1333,31 @@ class MainWindow(QMainWindow):
             str(timedelta(seconds=int(total))) if total is not None else "—",
         )
 
+    def logger_busy(self):
+        return self.circuit_logger.worker is not None or self.logger_debug is not None
+
+    def device_diagnostics(self):
+        manager = self.circuit_logger.manager
+        now = datetime.now(UTC)
+        devices = {}
+        for key, device in manager.all().items():
+            name = {"logger": "LR8450", "meter": "WT1806R", "simulation": "Simulation"}.get(key, key)
+            updated = dict(device.update_ms)
+            devices[name] = {
+                "state": str(device.state), "timeouts": device.timeouts, "reconnects": device.reconnects,
+                "response_ms": device.response_ms, "sweep_ms": device.sweep_ms,
+                "channels": {channel: {"age_ms": max(0, (now - sample.received_at).total_seconds() * 1000),
+                                       "update_ms": updated.get(channel),
+                                       "valid": sample.reason is None and (now - sample.received_at).total_seconds() < sample.expires_in,
+                                       "timestamp_source": "device" if sample.measured_at else "pc_receive"}
+                             for channel, sample in device.values},
+            }
+        return {"queue": self.engine.queue_length if self.engine else 0,
+                "view_drops": self.engine.dropped_view_frames if self.engine else 0,
+                "record": "record_error" if self.recording_error else
+                          "diagnostics_finalizing" if getattr(self.recorder, "finalizing", None) else self.recorder.state,
+                "devices": devices}
+
     def diagnostic_status(self):
         service = self.property_service
         task = f"{service.status} · {service.pending[0]}" if service.pending else service.status
@@ -1485,6 +1512,8 @@ class MainWindow(QMainWindow):
         if self.settings_page.isVisible():
             self.settings_page.update_status()
         self.startup_checks.update_refprop(self.property_service)
+        if self.engine:
+            self.startup_checks.update_runtime(self.circuit_logger.manager.all())
         if self.stack.currentWidget() is self.thermo:
             if self.measurements.analysis.points:
                 self.thermo.update_results(self.custom_cycle(), tuple(point.key for point in self.measurements.analysis.points),
@@ -1505,13 +1534,18 @@ class MainWindow(QMainWindow):
                                              *([statuses["alarm"][0]] if statuses["alarm"][1] == "danger" else []))),
                                  "danger")
         devices = snapshot.devices
+        if connected:
+            statuses["connection"] = (self.tr_key("monitor_virtual_connected"), "simulation")
+        elif self.engine and self.run_modes.mode == RunMode.HARDWARE:
+            logger_state = self.circuit_logger.manager.snapshot("logger").state
+            tones = {"receiving": "success", "connected": "primary", "connecting": "pending",
+                     "reconnecting": "warning", "timeout": "danger", "error": "danger"}
+            statuses["connection"] = (self.tr_key("link_" + logger_state), tones.get(logger_state, "neutral"))
         if self.stack.currentWidget() is self.home:
             self.home.update_indicators(self.monitor_frame, self.monitor_catalog(), self.measurements.control_inputs)
             self.show_stability(self._stability_result)
             hardware = self.run_modes.mode == RunMode.HARDWARE
             self.home.hardware_notice.setVisible(hardware)
-            if not hardware and connected:
-                statuses["connection"] = (self.tr_key("monitor_virtual_connected"), "simulation")
             self.home.update_data(statuses)
             self.update_record_tooltip()
             self.home.update_quick_status(

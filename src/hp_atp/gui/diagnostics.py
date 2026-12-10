@@ -1,20 +1,26 @@
 """Settings view for optional runtime measurements."""
 
 from datetime import timedelta
+from pathlib import Path
 from time import monotonic
 
 from PySide6.QtCore import QTimer, Qt
-from PySide6.QtWidgets import QCheckBox, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QFileDialog, QLabel, QPushButton, QVBoxLayout, QWidget
+
+from hp_atp.core.config_manager import write_json
 
 
 class DiagnosticsPanel(QWidget):
-    def __init__(self, tr, diagnostics, status):
+    def __init__(self, tr, diagnostics, status, devices=lambda: {}):
         super().__init__()
-        self.tr, self.diagnostics, self.status = tr, diagnostics, status
+        self.tr, self.diagnostics, self.status, self.devices = tr, diagnostics, status, devices
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.enable = QCheckBox(tr("diagnostics_enable"))
         layout.addWidget(self.enable)
+        export = QPushButton(tr("diagnostics_export"))
+        export.clicked.connect(self.export)
+        layout.addWidget(export, alignment=Qt.AlignmentFlag.AlignLeft)
         self.output = QLabel("—")
         self.output.setTextFormat(Qt.TextFormat.PlainText)
         self.output.setWordWrap(True)
@@ -65,7 +71,38 @@ class DiagnosticsPanel(QWidget):
                 "", tr("diagnostics_columns")]
         for key, values in summary.items():
             rows.append(f"{tr('diagnostics_' + key)}   " + " / ".join(f"{value:.3f}" for value in values))
+        diagnostics = self.devices()
+        if diagnostics:
+            rows.extend(("", f"{tr('diagnostics_runtime_queue')}  {diagnostics['queue']}",
+                         f"{tr('diagnostics_view_drops')}  {diagnostics['view_drops']}",
+                         f"CSV  {tr(diagnostics['record'])}"))
+            for key, device in diagnostics["devices"].items():
+                rows.append(f"{key}  ·  {tr('link_' + device['state'])}")
+                rows.append(f"  {tr('diagnostics_response')} {self.duration(device['response_ms'])}"
+                            f" / {tr('diagnostics_sweep')} {self.duration(device['sweep_ms'])}"
+                            f" · {tr('device_timeout')} {device['timeouts']}"
+                            f" · {tr('link_reconnecting')} {device['reconnects']}")
+                for channel, age in device["channels"].items():
+                    rows.append(f"  {channel} · {tr('diagnostics_age')} {self.duration(age['age_ms'])}"
+                                f" / {tr('diagnostics_sample_period')} {self.duration(age['update_ms'])}")
         self.output.setText("\n".join(rows))
+
+    @staticmethod
+    def duration(value):
+        return "—" if value is None else f"{value:.1f} ms"
+
+    def export(self):
+        target, _ = QFileDialog.getSaveFileName(self, self.tr("diagnostics_export"), "thermolab-diagnostics.json",
+                                               "JSON (*.json)")
+        if not target:
+            return
+        summary, counters = self.diagnostics.snapshot()
+        task, queue = self.status()
+        try:
+            write_json(Path(target), {"schema_version": 1, "timings_ms": summary, "count": counters,
+                                     "refprop": task, "csv_queue": queue, "runtime": self.devices()})
+        except OSError as exc:
+            self.output.setText(str(exc))
 
     def close_sampling(self):
         self.enable.setChecked(False)

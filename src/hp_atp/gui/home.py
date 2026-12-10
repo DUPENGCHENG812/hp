@@ -63,6 +63,7 @@ class HomePage(QWidget):
         self.configure_analysis, self.edit_limit = configure_analysis, edit_limit
         self.row_stamps = {}
         self.row_sources = {}
+        self.received_times = {}
         self.reading_service = None
         self.details_row = None
         self.row_ids = []
@@ -524,6 +525,7 @@ class HomePage(QWidget):
         self.entries = {}
         self.row_stamps.clear()
         self.row_sources.clear()
+        self.received_times.clear()
         if diagram:
             self.entries.update((f"measurement:{node.id}", ("measurement", node_name(node), node))
                                 for node in diagram.layout.nodes if node.sensor and node.id not in diagram.analysis.hidden_sensors)
@@ -630,6 +632,7 @@ class HomePage(QWidget):
             self.table.update_reading(row, raw, current, unit, tr(compact_status), tone, rate, detail_status=display_status)
             self.row_stamps[key] = stamp
             self.row_sources[key] = tr(source)
+            self.received_times[key] = (reading.received_at, reading.device_timestamp) if kind == "measurement" and reading else (None, None)
         if present:
             self.measurement_layout.request_refresh()
         if self.measurement_details.isVisible():
@@ -677,6 +680,11 @@ class HomePage(QWidget):
                 names.update(("m_" + metric, self.tr_key(metric)) for metric in BUILTIN_DETAILS)
                 used = [names.get(variable, variable) for variable in sorted(item.names)]
             fields.extend((("analysis_expression", description), ("analysis_inputs", ", ".join(used) or "—")))
+        received, device_time = self.received_times.get(key, (None, None))
+        if received is not None:
+            fields.append(("pc_receive_time", received.astimezone().isoformat(timespec="seconds")))
+        if device_time is not None:
+            fields.append(("device_sample_time", device_time.astimezone().isoformat(timespec="seconds")))
         fields.extend((("data_kind", self.row_sources.get(key, self.tr_key(kind))),
                        ("current_value", f"{current} {unit}".strip()),
                        ("updated_at", stamp.astimezone().isoformat(timespec="seconds") if stamp else "—"),

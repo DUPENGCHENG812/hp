@@ -200,9 +200,10 @@ class AnalogForm(DeviceForm):
 class ConnectionDialog(QDialog):
     logger_requested = 20
 
-    def __init__(self, tr, store: ConnectionProfileStore, parent=None, *, bind_sensor=None) -> None:
+    def __init__(self, tr, store: ConnectionProfileStore, parent=None, *, bind_sensor=None, logger_busy=lambda: False) -> None:
         super().__init__(parent)
         self.tr, self.store = tr, store
+        self.logger_busy = logger_busy
         load_error = ""
         self.load_error = ""
         try:
@@ -349,6 +350,9 @@ class ConnectionDialog(QDialog):
         self.update_actions()
 
     def check(self, *, read_wt: bool = False) -> None:
+        if self.tabs.currentWidget() is self.logger and self.logger_busy():
+            self.show_result("device_check_failed", self.tr("logger_acquisition_busy"))
+            return
         current = self.tabs.currentWidget()
         try:
             if isinstance(current, InstrumentForm):
