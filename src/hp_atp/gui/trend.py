@@ -24,11 +24,15 @@ class TrendChart(pg.GraphicsLayoutWidget):
     """Overlay independent Y axes on one time axis."""
 
     cursor_moved = Signal(object, bool)
+    maximize_requested = Signal()
 
-    def __init__(self, time_label: str) -> None:
+    def __init__(self, time_label: str, *, compact=False) -> None:
         super().__init__()
         self.setBackground(theme.SURFACE)
         self.time_label = time_label
+        self.compact = compact
+        if compact:
+            self.ci.setContentsMargins(3, 2, 3, 1)
         self.plot = None
         self.axes = {}
         self.guides = ()
@@ -43,8 +47,12 @@ class TrendChart(pg.GraphicsLayoutWidget):
     def add_axis(self, unit: str, color: str):
         if self.plot is None:
             self.plot = self.addPlot(axisItems={"bottom": pg.DateAxisItem()})
-            self.plot.setLabel("bottom", self.time_label, color=theme.MUTED)
-            self.plot.getAxis("bottom").setTextPen(pg.mkPen(theme.MUTED))
+            if not self.compact:
+                self.plot.setLabel("bottom", self.time_label, color=theme.MUTED)
+            bottom = self.plot.getAxis("bottom")
+            bottom.setTextPen(pg.mkPen(theme.MUTED))
+            if self.compact:
+                bottom.setHeight(21)
             self.plot.showGrid(x=True, y=True, alpha=0.35)
             self.plot.addLegend(labelTextColor=theme.TEXT, offset=(8, 8), labelTextSize="9pt")
             self.stability_regions = tuple(
@@ -60,6 +68,12 @@ class TrendChart(pg.GraphicsLayoutWidget):
             view.setBorder(pg.mkPen(theme.BORDER))
             view.sigResized.connect(self.align_axes)
             axis = self.plot.getAxis("left")
+            if self.compact:
+                axis.setWidth(62)
+                self.plot.showAxis("right")
+                right = self.plot.getAxis("right")
+                right.setWidth(45)
+                right.setStyle(showValues=False)
             pen = pg.mkPen(theme.MUTED, width=1, style=Qt.PenStyle.DashLine)
             self.guides = tuple(pg.InfiniteLine(angle=angle, pen=pen) for angle in (90, 0))
             for guide in self.guides:
@@ -139,6 +153,24 @@ class TrendChart(pg.GraphicsLayoutWidget):
         self.guides[1].setPos(point.y())
         return point.x()
 
+    def show_peer_cursor(self, stamp, value=None):
+        if self.guides:
+            vertical, horizontal = self.guides
+            visible = stamp is not None and self.has_data
+            if visible:
+                vertical.setPos(stamp)
+            vertical.setVisible(visible)
+            if visible and value is not None:
+                horizontal.setPos(value)
+            horizontal.setVisible(visible and value is not None)
+
+    def mouseDoubleClickEvent(self, event):
+        if self.compact and event.button() == Qt.MouseButton.LeftButton:
+            self.maximize_requested.emit()
+            event.accept()
+        else:
+            super().mouseDoubleClickEvent(event)
+
     def move_cursor(self, position) -> None:
         self.position = position
         self.cursor_moved.emit(position, bool(QApplication.keyboardModifiers() & Qt.KeyboardModifier.ShiftModifier))
@@ -170,7 +202,7 @@ class TrendChart(pg.GraphicsLayoutWidget):
 class TrendPage(QWidget):
     redraw_interval_s = 0.25
 
-    def __init__(self, tr, variables, capacity=7201, *, initial=("high", "low"), compact=False):
+    def __init__(self, tr, variables, capacity=7201, *, initial=("high", "low"), compact=False, title="trend"):
         super().__init__()
         self.tr, self.variables = tr, variables
         self.buffer = TrendBuffer(capacity)
@@ -186,11 +218,23 @@ class TrendPage(QWidget):
         self.y_ranges = {}
         self.dirty = True
         self.custom_minutes = 15
+        self.peer = None
+        self.syncing = False
+        self.reference_values = ()
+        self.references = []
+        self.include_references = compact
         layout = QVBoxLayout(self)
         layout.setContentsMargins(*((3, 2, 3, 2) if compact else (8, 6, 8, 6)))
         layout.setSpacing(1 if compact else 5)
         bar = QHBoxLayout()
         layout.addLayout(bar)
+        bar.setContentsMargins(0, 0, 0, 0)
+        bar.setSpacing(4)
+        if compact:
+            title_label = QLabel(tr(title))
+            title_label.setObjectName("trendTitle")
+            bar.addWidget(title_label)
+            bar.addStretch()
         self.span = QComboBox()
         for seconds in (60, 300, 600, 1800, 3600, -1, 0):
             label = tr("custom_span") if seconds < 0 else (f"{seconds // 60} min" if seconds else tr("all"))
@@ -201,7 +245,10 @@ class TrendPage(QWidget):
         bar.addWidget(self.span)
         channels = QPushButton(tr("trend_select_data"))
         channels.clicked.connect(self.choose_channels)
-        bar.addWidget(channels)
+        if not compact:
+            bar.addWidget(channels)
+        else:
+            channels.deleteLater()
         axes = QPushButton(tr("trend_y_axes"))
         axes.clicked.connect(self.configure_y_axes)
         if compact:
@@ -210,20 +257,41 @@ class TrendPage(QWidget):
             bar.addWidget(axes)
         self.pause = QCheckBox(tr("pause"))
         self.pause.toggled.connect(self.pause_changed)
-        bar.addWidget(self.pause)
+        if not compact:
+            bar.addWidget(self.pause)
+        else:
+            self.pause.setParent(self)
+            self.pause.hide()
         more = QToolButton()
         more.setText(tr("trend_more"))
         more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         menu = QMenu(more)
         more.setMenu(menu)
         bar.addWidget(more)
-        bar.addStretch()
+        if not compact:
+            bar.addStretch()
         self.scroll = menu.addAction(tr("autoscroll"))
         self.scroll.setCheckable(True)
         self.scroll.setChecked(True)
         self.scroll.toggled.connect(self.invalidate)
         if compact:
+            menu.addAction(tr("trend_select_data"), self.choose_channels)
             menu.addAction(tr("trend_y_axes"), self.configure_y_axes)
+            reference_range = menu.addAction(tr("trend_reference_range"))
+            reference_range.setCheckable(True)
+            reference_range.setChecked(self.include_references)
+            reference_range.toggled.connect(self.set_reference_range)
+            pause = menu.addAction(tr("pause"))
+            pause.setCheckable(True)
+            pause.toggled.connect(self.pause.setChecked)
+            presets = menu.addMenu(tr("trend_presets"))
+            for title_key, keys in (
+                ("trend_pressure", ("high", "low")),
+                ("trend_temperature", ("sa_temperature", "discharge", "suction")),
+                ("sh", ("sh", "auto_eev_target")),
+                ("home_actuators", ("fb_compressor", "fb_eev", "fb_sa_fan", "fb_ea_fan")),
+            ):
+                presets.addAction(tr(title_key), lambda channels=keys: self.set_channels(channels))
         for key, callback in (("live", self.live), ("open_history", self.open_history), ("color", self.color)):
             menu.addAction(tr(key), callback)
         self.export_button = menu.addAction(tr("export_png"), self.export)
@@ -254,13 +322,17 @@ class TrendPage(QWidget):
         done.button(QDialogButtonBox.StandardButton.Close).setText(tr("measurement_details_close"))
         done.rejected.connect(self.channel_picker.reject)
         channel_layout.addWidget(done)
-        self.graph = TrendChart(tr("local_time"))
-        self.graph.setMinimumHeight(55 if compact else 105)
+        self.graph = TrendChart(tr("local_time"), compact=compact)
+        self.graph.setMinimumHeight(114 if compact else 105)
         self.graph.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         layout.addWidget(self.graph, 1)
         self.empty = QLabel(tr("trend_empty"))
         self.empty.setObjectName("caption")
-        layout.addWidget(self.empty)
+        if compact:
+            self.empty.setParent(self.graph.viewport())
+            self.empty.move(8, 8)
+        else:
+            layout.addWidget(self.empty)
         self.readout = QLabel(self.graph.viewport())
         self.readout.setTextFormat(Qt.TextFormat.PlainText)
         self.readout.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
@@ -271,6 +343,77 @@ class TrendPage(QWidget):
         self.graph.cursor_moved.connect(self.hover)
         self.plots = {}
         self.curves = {}
+
+    def set_channels(self, keys):
+        blocked = self.list.blockSignals(True)
+        for row in range(self.list.count()):
+            item = self.list.item(row)
+            item.setCheckState(Qt.CheckState.Checked if item.data(Qt.ItemDataRole.UserRole) in keys
+                               else Qt.CheckState.Unchecked)
+        self.list.blockSignals(blocked)
+        self.selection_changed()
+
+    def link(self, other):
+        self.peer = other
+        other.peer = self
+        for page in (self, other):
+            page.scroll.toggled.connect(page.sync_scroll)
+
+    def linked_peer(self):
+        return self.peer if self.peer and self.history_path == self.peer.history_path else None
+
+    def sync_scroll(self, checked):
+        peer = self.linked_peer()
+        if peer and peer.scroll.isChecked() != checked:
+            peer.scroll.setChecked(checked)
+
+    def sync_span(self):
+        peer = self.linked_peer()
+        if peer:
+            peer.custom_minutes = self.custom_minutes
+            if peer.span.currentIndex() != self.span.currentIndex():
+                peer.span.setCurrentIndex(self.span.currentIndex())
+            else:
+                peer.invalidate()
+
+    def sync_range(self, _view, bounds):
+        peer = self.linked_peer()
+        if peer and not self.syncing and peer.graph.plot is not None:
+            current = peer.graph.plot.getViewBox().viewRange()[0]
+            if any(abs(a - b) > 1e-6 for a, b in zip(current, bounds, strict=True)):
+                peer.syncing = True
+                try:
+                    peer.graph.plot.setXRange(*bounds, padding=0)
+                finally:
+                    peer.syncing = False
+
+    def set_references(self, values):
+        values = tuple(values)
+        if values != self.reference_values:
+            self.reference_values = values
+            self.update_references()
+
+    def set_reference_range(self, enabled):
+        self.include_references = enabled
+        self.update_references()
+        self.invalidate()
+
+    def update_references(self):
+        for view, line in self.references:
+            view.removeItem(line)
+        self.references.clear()
+        if self.history_path is not None:
+            return
+        for series, value, caption, color in self.reference_values:
+            if series not in self.curves or value is None or not isfinite(value):
+                continue
+            _, unit, transform = self.variables[series]
+            line = pg.InfiniteLine(pos=transform(value), angle=0, movable=False,
+                                   pen=pg.mkPen(color, style=Qt.PenStyle.DashLine))
+            line.setToolTip(caption)
+            view = self.plots[unit]
+            view.addItem(line, ignoreBounds=not self.include_references)
+            self.references.append((view, line))
 
     def choose_channels(self) -> None:
         self.channel_picker.open()
@@ -348,6 +491,7 @@ class TrendPage(QWidget):
         self.invalidate()
         if self.span.currentData() != -1:
             self.last_span_index = self.span.currentIndex()
+        self.sync_span()
         if not self.span.currentData():
             if self.graph.plot is not None:
                 self.graph.plot.enableAutoRange(axis="x")
@@ -360,6 +504,7 @@ class TrendPage(QWidget):
         )
         if accepted:
             self.custom_minutes = minutes
+            self.sync_span()
             self.span.setItemText(index, f"{self.tr('custom_span')} · {minutes} min")
             self.invalidate()
         else:
@@ -503,6 +648,7 @@ class TrendPage(QWidget):
                     or (self.graph.has_data and now - self.last_draw < self.redraw_interval_s)):
                 return
         if self.dirty:
+            self.references.clear()
             self.graph.reset_plot()
             self.plots, self.curves = {}, {}
             for index, key in enumerate(self.selected()):
@@ -512,12 +658,14 @@ class TrendPage(QWidget):
                     view = self.graph.add_axis(unit, color)
                     if not self.plots:
                         view.sigRangeChangedManually.connect(lambda _: self.scroll.setChecked(False))
+                        view.sigXRangeChanged.connect(self.sync_range)
                     self.plots[unit] = view
                 curve = pg.PlotDataItem(name=label, pen=pg.mkPen(color, width=1.8))
                 self.plots[unit].addItem(curve)
                 self.graph.plot.legend.addItem(curve, label)
                 self.curves[key] = curve
             self.apply_y_ranges()
+            self.update_references()
             self.dirty = False
         span = self.span.currentData()
         if span == -1:
@@ -545,11 +693,24 @@ class TrendPage(QWidget):
         self.export_button.setEnabled(bool(populated_units))
         self.empty.setVisible(not populated_units)
 
+    def primary_value_at(self, stamp):
+        if stamp is None or self.graph.plot is None:
+            return None
+        primary = self.graph.plot.getViewBox()
+        for key, curve in self.curves.items():
+            if self.plots[self.variables[key][1]] is not primary:
+                continue
+            times, values = curve.getData()
+            if times is not None and len(times) and times[0] <= stamp <= times[-1]:
+                value = float(values[np.argmin(np.abs(times - stamp))])
+                if isfinite(value):
+                    return value
+        return None
+
     def hover(self, position, shift: bool = False) -> None:
-        if position is None and not self.graph.isVisible():
-            self.readout.hide()
-            return
         stamp = self.graph.show_cursor(position)
+        if peer := self.linked_peer():
+            peer.graph.show_peer_cursor(stamp, peer.primary_value_at(stamp))
         if not shift or stamp is None or not 0 < stamp < 32_503_680_000:
             self.readout.hide()
             return
@@ -596,6 +757,10 @@ class TrendPage(QWidget):
     def close_worker(self):
         self.cancel_history()
         self.executor.shutdown(wait=True, cancel_futures=True)
+        if self.peer is not None:
+            self.peer.peer = None
+            self.peer = None
+        self.graph.cursor_moved.disconnect(self.hover)
         self.graph.clear_pointer()
         self.graph.reset_plot()
         self.curves.clear()

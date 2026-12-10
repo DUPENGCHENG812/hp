@@ -68,6 +68,12 @@ from hp_atp.thermodynamics.service import PropertyService
 logger = logging.getLogger(__name__)
 
 
+class MonitorStack(QStackedWidget):
+    def minimumSizeHint(self):
+        current = self.currentWidget()
+        return current.minimumSizeHint() if current else super().minimumSizeHint()
+
+
 class MainWindow(QMainWindow):
     def __init__(
         self, settings: Settings, session: SimulationSession, property_path: Path = Path("runtime/refprop.json"),
@@ -176,7 +182,8 @@ class MainWindow(QMainWindow):
             variables[f"control_{key}"] = (f"Control {key} (code)", "", float)
         self.trend = TrendPage(self.tr_key, variables, 3600000 // session.config.sample_ms + 2, compact=True)
         self.secondary_trend = TrendPage(self.tr_key, variables.copy(), self.trend.buffer.capacity,
-                                         initial=("sa_temperature", "sh"), compact=True)
+                                         initial=("sa_temperature", "sh"), compact=True, title="trend_secondary")
+        self.trend.link(self.secondary_trend)
         self.experiment = ExperimentPage(
             self.tr_key, self.recorder, session, self.open_trend, self.calculation_context,
             current_fluid=lambda: self.property_service.config.fluid,
@@ -204,13 +211,13 @@ class MainWindow(QMainWindow):
                                      ("stop", "stop", "stop", lambda: self.perform_control("stop", self.session.stop)),
                                  ),
                                  "record": (
-                                     ("record_start", "home_record_start", "record_start", self.start_home_recording),
-                                     ("record_stop", "home_record_stop", "record_stop", self.stop_home_recording),
+                                     ("record_start", "monitor_record_start", "record_start", self.start_home_recording),
+                                     ("record_stop", "monitor_record_stop", "record_stop", self.stop_home_recording),
                                  ),
                              })
         self.logs = LogsPage(self.tr_key, Path(settings.logging.directory) / "hp-atp.log")
         self.setWindowTitle(APP_NAME)
-        self.setMinimumSize(850, 560)
+        self.setMinimumSize(800, 440)
         available = self.screen().availableGeometry()
         self.resize(min(1410, available.width() - 24), min(925, available.height() - 44))
         self.setStyleSheet(theme.stylesheet(settings.language))
@@ -228,21 +235,23 @@ class MainWindow(QMainWindow):
         self.sidebar.setObjectName("sidebar")
         side = QVBoxLayout(self.sidebar)
         side.setContentsMargins(0, 10, 0, 8)
-        self.sidebar.setFixedWidth(206)
+        self.sidebar.setFixedWidth(48)
         self.nav = QListWidget()
         self.nav.setObjectName("navigation")
         self.nav.setIconSize(QSize(20, 20))
         self.nav.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.nav.setAccessibleName(self.tr_key("navigation"))
         side.addWidget(self.nav, 1)
-        self.nav_toggle = QPushButton(line_icon("collapse"), self.tr_key("collapse_nav"))
+        self.nav_toggle = QPushButton(line_icon("expand"), "")
+        self.nav_toggle.setToolTip(self.tr_key("expand_nav"))
+        self.nav_toggle.setAccessibleName(self.tr_key("expand_nav"))
         self.nav_toggle.clicked.connect(self.toggle_navigation)
         toggle_row = QHBoxLayout()
         toggle_row.setContentsMargins(8, 0, 8, 0)
         toggle_row.addWidget(self.nav_toggle)
         side.addLayout(toggle_row)
         middle.addWidget(self.sidebar)
-        self.stack = QStackedWidget()
+        self.stack = MonitorStack()
         middle.addWidget(self.stack, 1)
         self.pages = {}
         for page in ("home", "dashboard", "manual", "thermo", "experiment", "settings", "logs"):
@@ -258,7 +267,9 @@ class MainWindow(QMainWindow):
             else:
                 widget = getattr(self, page)
             self.pages[page] = self.stack.addWidget(widget)
-        layout.addWidget(self.footer())
+        self.footer_bar = self.footer()
+        layout.addWidget(self.footer_bar)
+        self.footer_bar.hide()
         self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
         self.stack.currentChanged.connect(self.page_changed)
         self.nav.setCurrentRow(self.pages["home"])
@@ -290,6 +301,7 @@ class MainWindow(QMainWindow):
         brand_row.addLayout(brand, 1)
         self.mode = StatusBadge()
         self.mode.setObjectName("modeBadge")
+        self.mode.hide()
         brand_row.addWidget(self.mode)
         self.simulation_button = ControlButton("simulation_toggle", "")
         self.simulation_button.clicked.connect(lambda: self.perform(self.toggle_simulation))
@@ -346,7 +358,7 @@ class MainWindow(QMainWindow):
 
     def toggle_navigation(self) -> None:
         compact = self.sidebar.maximumWidth() > 60
-        self.sidebar.setFixedWidth(56 if compact else 206)
+        self.sidebar.setFixedWidth(48 if compact else 206)
         label = self.tr_key("expand_nav" if compact else "collapse_nav")
         self.nav_toggle.setText("" if compact else label)
         self.nav_toggle.setToolTip(label)
@@ -779,6 +791,7 @@ class MainWindow(QMainWindow):
 
     def page_changed(self, index: int) -> None:
         self.header_status.setVisible(index != self.pages["home"])
+        self.footer_bar.setVisible(index != self.pages["home"])
         self.update_navigation()
         if index == self.pages.get("logs"):
             self.logs.refresh()
@@ -1176,6 +1189,7 @@ class MainWindow(QMainWindow):
         if self.run_modes.mode == RunMode.SIMULATION:
             self.circuit_data.model.cycle = self.current_calculation()
         self.monitor_frame = monitor_values(diagram, self.circuit_data.model, self.circuit_readings)
+        self.home.update_indicators(self.monitor_frame, self.monitor_catalog(), self.measurements.control_inputs)
         self.evaluate_monitor_limits(diagram, now, test)
         stability = self.stability.update(self.monitor_frame.get(self.stability.settings.key), now.timestamp())
         self.show_stability(stability)
@@ -1236,6 +1250,9 @@ class MainWindow(QMainWindow):
         if result.valid_since is not None:
             start = datetime.fromtimestamp(result.valid_since, UTC).astimezone().strftime("%H:%M:%S")
             label += f" · {tr('stability_valid_since')} {start}"
+        if result.stable_since is not None:
+            seconds = max(0, int(datetime.now(UTC).timestamp() - result.stable_since))
+            label += f" · {timedelta(seconds=seconds)}"
         self.home.stability_summary.setText(label)
 
     def report_recording_failure(self, error: OSError) -> None:
@@ -1275,6 +1292,10 @@ class MainWindow(QMainWindow):
         devices = snapshot.devices
         duration = snapshot.duration
         if self.stack.currentWidget() is self.home:
+            hardware = self.run_modes.mode == RunMode.HARDWARE
+            self.home.hardware_notice.setVisible(hardware)
+            if not hardware and connected:
+                statuses["connection"] = (self.tr_key("monitor_virtual_connected"), "simulation")
             self.home.update_data(statuses)
             started = self.recorder.started_at
             total = self.recorder.duration_since_start
@@ -1295,14 +1316,37 @@ class MainWindow(QMainWindow):
                 self.secondary_trend.buffer = self.trend.buffer
                 self.secondary_trend.draw()
             summary = self.control_status
-            fields = " · ".join(str(summary[name]) for name in ("state", "protection", "reason") if summary.get(name))
-            stops = " / ".join(f"{self.tr_key(key)} {value / 1e6:.3g} MPa(a)" if key in ("high", "low")
-                               else f"{self.tr_key(key)} {value - 273.15:.3g} °C"
-                               for key, value in self.session.safety.thresholds["stop"].items())
-            self.home.control_summary.setText(f"{fields or self.tr_key('IDLE')}\n{self.tr_key('monitor_limits')}  {stops}")
+            mode = self.tr_key(self.control_modes.currentData()) if not hardware else self.tr_key("hardware_monitor_only")
+            phase = self.tr_key(str(summary.get("state", "Standby")))
+            reason = summary.get("reason") or self.session.alarm
+            if hardware and self.circuit_alarms:
+                reason = statuses["alarm"][0]
+            level = summary.get("protection") or ("stop" if self.session.alarm else "clear")
+            lines = [f"{mode} · {phase} · {self.tr_key(f'monitor_protection_{level}')}"]
+            for label, key, unit, offset in (("SA", "compressor", "°C", -273.15), ("SH", "eev", "K", 0)):
+                target = summary.get(f"auto_{key}_target")
+                actual = summary.get(f"auto_{key}_actual")
+                measured = self.home.indicator_data.get("role:sa_temperature" if label == "SA" else "role:sh")
+                if actual is None and measured is not None:
+                    actual = measured.value
+                parts = [f"{value + offset:.1f}" if isinstance(value, (int, float)) else "—"
+                         for value in (target, actual)]
+                lines.append(f"{label}  {' / '.join(parts)} {unit}")
+            if reason:
+                lines.append(self.tr_key(str(reason)))
             limits = self.session.safety.thresholds
-            self.home.control_summary.setToolTip(json.dumps(limits, indent=2))
+            stops = limits["stop"]
+            lines.append(f"HP≥{stops['high'] / 1e6:g} / LP≤{stops['low'] / 1e6:g} MPa(a) · "
+                         f"Td≥{stops['discharge'] - 273.15:g}°C")
+            self.home.control_summary.setText("\n".join(lines))
+            self.home.control_summary.setToolTip(self.tr_key("monitor_control_tooltip") + "\n" + json.dumps(limits, indent=2))
+            references = [(key, value, self.tr_key(f"safety_{severity}"), theme.DANGER if severity == "stop" else theme.WARNING)
+                          for severity, row in limits.items() for key, value in row.items()]
+            if self.auto_settings:
+                references.extend((key, self.auto_settings.loops[actuator].target, self.tr_key("setpoint"), theme.SUCCESS)
+                                  for key, actuator in (("sa_temperature", "compressor"), ("sh", "eev")))
             for trend in (self.trend, self.secondary_trend):
+                trend.set_references(references)
                 stability_result = self.stability.result if trend.history_path is None else StabilityResult("stability_waiting")
                 trend.graph.show_stability_intervals(stability_result, trend.buffer.latest)
             if self.measurements.analysis.points:
@@ -1319,7 +1363,9 @@ class MainWindow(QMainWindow):
         self.mode_selector.setCurrentIndex(0 if self.run_modes.mode == RunMode.SIMULATION
                                            or (testing and self.previous_mode == RunMode.SIMULATION) else 1)
         self.mode_selector.blockSignals(blocked)
-        self.mode_selector.setDisabled(testing)
+        self.mode_selector.setEnabled(not testing)
+        self.mode_selector.setVisible(not testing)
+        self.mode.setVisible(testing)
         self.simulation_button.setDisabled(self.run_modes.mode != RunMode.SIMULATION)
         for key, badge in self.header_badges.items():
             badge.update_value(*statuses[key])
@@ -1327,7 +1373,7 @@ class MainWindow(QMainWindow):
         self.status.update_value(self.tr_key("test_mode_notice") if testing else snapshot.footer_text,
                                  "danger" if testing else snapshot.data_tone)
         self.footer_elapsed.setText(f"{self.tr_key('elapsed')}  {duration}")
-        self.simulation_button.setText(self.tr_key("disable_simulation" if connected else "enable_simulation"))
+        self.simulation_button.setText(self.tr_key("monitor_disconnect_virtual" if connected else "monitor_connect_virtual"))
         if self.circuit.isVisible() and self.active_circuit:
             frame = self.circuit_data.frame
             references = {node.id: frame.get(node.sensor.measurement_id or node.id)
@@ -1352,7 +1398,9 @@ class MainWindow(QMainWindow):
         self.home.update_actuators(self.session.feedback if connected and not testing else feedback,
                                    manual=manual_control and not hardware, targets=targets, sent=sent, statuses=statuses,
                                    source="MEASURED" if hardware else "TEST_INPUT" if testing else "SIMULATED",
-                                   enabled=manual_control and connected and state == SystemState.RUNNING and not testing)
+                                   enabled=manual_control and connected and state == SystemState.RUNNING and not testing,
+                                   events={key: (str(update.status), update.reason, update.timestamp.astimezone().strftime("%H:%M:%S"))
+                                           for key, (_, update) in self.session.latest.items()} if connected else {})
         self.automatic_notice.setVisible(not manual_control)
         self.automatic_live.setText(json.dumps(self.control_status, indent=2) if not manual_control else "")
         if self.auto_settings:

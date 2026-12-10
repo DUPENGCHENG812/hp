@@ -145,6 +145,24 @@ def stylesheet(language: str) -> str:
             padding: 6px 8px; font-size: 12px; font-weight: 600;
         }}
         QTableView::item {{ padding-left: 6px; padding-right: 6px; }}
+        QTableView#monitorTable {{ border-radius: 2px; }}
+        QTableView#monitorTable QHeaderView::section {{ padding: 3px 3px; }}
+        QTableView#monitorTable::item {{ padding: 0 3px; }}
+        QWidget#monitorWorkspace QPushButton[monitorControl="true"], QPushButton#monitorButton, QPushButton#monitorConnections {{
+            min-height: 18px; padding: 2px 6px;
+        }}
+        QWidget#monitorWorkspace QLineEdit, QWidget#monitorWorkspace QComboBox {{
+            min-height: 18px; padding-top: 1px; padding-bottom: 1px;
+        }}
+        QPushButton#actuatorApply, QDoubleSpinBox#actuatorInput {{
+            min-height: 16px; padding: 0 3px; border-radius: 2px;
+        }}
+        QDoubleSpinBox#actuatorInput {{ padding-right: 13px; }}
+        QFrame#monitorIndicator {{ background: {SURFACE}; border-bottom: 2px solid {BORDER}; }}
+        QLabel#indicatorName {{ color: {MUTED}; font-size: 11px; }}
+        QLabel#indicatorValue {{ color: {TEXT}; font-size: 16px; font-weight: 700; }}
+        QLabel#trendTitle {{ color: {TEXT}; font-weight: 700; padding-left: 4px; }}
+        QFrame#monitorPanel {{ background: {SURFACE}; }}
         QTabWidget::pane {{ border: 1px solid {BORDER}; background: {SURFACE}; }}
         QTabBar::tab {{ padding: 8px 14px; color: {MUTED}; border-bottom: 2px solid {BORDER}; }}
         QTabBar::tab:selected {{ color: {PRIMARY}; border-bottom: 2px solid {PRIMARY}; }}

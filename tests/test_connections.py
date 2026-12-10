@@ -7,7 +7,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from PySide6.QtNetwork import QHostAddress, QTcpServer
 from PySide6.QtTest import QSignalSpy
-from PySide6.QtWidgets import QApplication, QDialog, QToolButton
+from PySide6.QtWidgets import QApplication, QDialog, QPushButton
 
 from hp_atp.communication.link_checks import InstrumentCheck, SerialPort, wt_update_counter_request
 from hp_atp.communication.mock_client import MockClient
@@ -103,7 +103,7 @@ def test_home_opens_connections_and_saves_multiple_boards(tmp_path, monkeypatch)
 
     try:
         monkeypatch.setattr(QDialog, "exec", edit)
-        button = window.home.findChild(QToolButton, "statusCardAction")
+        button = window.home.findChild(QPushButton, "monitorConnections")
         button.click()
         saved = window.connection_store.load()
         assert [profile.port for profile in saved.boards] == ["COM4", "COM6"]

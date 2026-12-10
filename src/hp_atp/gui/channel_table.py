@@ -8,45 +8,66 @@ from hp_atp.gui import theme
 from hp_atp.gui.components import change_display, configure_table
 
 SORT_VALUE = Qt.ItemDataRole.UserRole + 1
-VALUE_WITH_UNIT = SORT_VALUE + 1
-CHANGE_RATE = SORT_VALUE + 2
+CHANGE_RATE = SORT_VALUE + 1
 NUMBER_COLUMNS = (3, 4)
 
 
+GROUP = CHANGE_RATE + 1
+
+
 class ChannelSummaryModel(QSortFilterProxyModel):
-    action_column = 3
-
-    def __init__(self, tr, parent=None) -> None:
+    def __init__(self, tr, parent=None):
         super().__init__(parent)
-        self.value_header = tr("measurement_value")
-        self.change_header = tr("measurement_change")
+        self.headers = tuple(tr(key) for key in ("channel", "measurement_value", "unit", "measurement_change", "status"))
+        self.query = self.group = ""
+        self.setSortRole(SORT_VALUE)
+        self.setDynamicSortFilter(False)
 
-    def filterAcceptsColumn(self, source_column, source_parent) -> bool:
-        return source_column in (1, 4, 5, 6)
+    def set_filters(self, query, group):
+        if hasattr(self, "endFilterChange"):
+            self.beginFilterChange()
+            self.query, self.group = query.strip().casefold(), group
+            self.endFilterChange(QSortFilterProxyModel.Direction.Rows)
+        else:
+            self.query, self.group = query.strip().casefold(), group
+            self.invalidateFilter()
+
+    def filterAcceptsRow(self, row, parent):
+        source = self.sourceModel()
+        name = source.index(row, 1, parent)
+        group = name.data(GROUP) or ""
+        return (not self.group or group == self.group) and self.query in f"{name.data()} {group}".casefold()
+
+    def filterAcceptsColumn(self, source_column, source_parent):
+        return source_column in (1, 2, 4, 5, 6)
 
     def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
-        if orientation == Qt.Orientation.Horizontal and section == self.action_column:
-            return None
         if orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.DisplayRole:
-            if section == 1:
-                return self.value_header
-            if section == 2:
-                return self.change_header
+            return self.headers[section]
         return super().headerData(section, orientation, role)
 
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):
-        column = index.column()
-        if column == self.action_column:
-            return None
-        if column == 1 and role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ToolTipRole):
-            return super().data(index, VALUE_WITH_UNIT)
-        if column == 2:
+        if index.column() == 3:
+            rate = super().data(index, CHANGE_RATE)
             if role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ForegroundRole):
-                text, color = change_display(super().data(index, CHANGE_RATE))
+                text, color = change_display(rate)
                 return text if role == Qt.ItemDataRole.DisplayRole else QColor(color)
             if role == Qt.ItemDataRole.TextAlignmentRole:
                 return Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        # The hidden source column contains the provenance description, not a unit.
+        if index.column() in (1, 2):
+            source = self.sourceModel()
+            row = self.mapToSource(index).row()
+            return source.index(row, 4 if index.column() == 1 else 5).data(role)
         return super().data(index, role)
+
+    def lessThan(self, left, right):
+        column = {2: 4, 4: 5}.get(left.column(), left.column())
+        source = self.sourceModel()
+        if left.column() == 5:
+            lhs, rhs = left.data(CHANGE_RATE), right.data(CHANGE_RATE)
+            return (float("-inf") if lhs is None else lhs) < (float("-inf") if rhs is None else rhs)
+        return super().lessThan(source.index(left.row(), column), source.index(right.row(), column))
 
 
 class ChannelTable(QTableView):
@@ -117,9 +138,6 @@ class ChannelTable(QTableView):
                 if column in NUMBER_COLUMNS:
                     sort_value = float("-inf") if value in ("", "—", "N/A") else float(value.split()[0])
                 item.setData(sort_value, SORT_VALUE)
-        combined = f"{current} {unit}".strip()
-        if self.source.item(row, 4).data(VALUE_WITH_UNIT) != combined:
-            self.source.item(row, 4).setData(combined, VALUE_WITH_UNIT)
         if self.source.item(row, 5).data(CHANGE_RATE) != rate:
             self.source.item(row, 5).setData(rate, CHANGE_RATE)
         indicator = self.source.item(row, 6)

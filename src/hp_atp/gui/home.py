@@ -1,24 +1,26 @@
-"""Configurable overview composed of live data rows and status tiles."""
+"""Dense experiment monitor with independent measurement and trend panes."""
 
 from collections.abc import Callable
 from datetime import UTC, datetime
+import json
 from math import isfinite
 
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import (
+    QAbstractItemView, QFormLayout, QLineEdit, QSizePolicy, QSpinBox,
     QComboBox, QDialog, QDialogButtonBox, QFrame, QGridLayout, QHeaderView,
     QHBoxLayout, QLabel, QMenu, QPlainTextEdit, QPushButton, QSplitter, QTableView, QVBoxLayout, QWidget,
 )
 
 from hp_atp.acquisition.circuit_readings import UNITS
 from hp_atp.gui import theme
-from hp_atp.gui.channel_table import ChannelSummaryModel, ChannelTable
+from hp_atp.gui.channel_table import GROUP, ChannelSummaryModel, ChannelTable
 from hp_atp.gui.circuit_ph import CircuitPH
-from hp_atp.gui.components import SectionHeader, StatusCard, configure_table
-from hp_atp.gui.home_cards import ACTUATORS, FANS, ActuatorCard, AirflowDialog
+from hp_atp.gui.components import SectionHeader, StatusBadge, configure_table
+from hp_atp.gui.home_cards import ACTUATORS, FANS, ActuatorTable, AirflowDialog
 from hp_atp.gui.thermo import metric_display_units
 from hp_atp.gui.trend import TrendPage
-from hp_atp.models.circuit_analysis import PointDefinition, formula_variable, sensor_variable
+from hp_atp.models.circuit_analysis import Formula, PointDefinition, formula_variable, sensor_variable
 
 # Presentation of the calculations implemented in thermodynamics.cycle.analyze.
 BUILTIN_DETAILS = {
@@ -36,7 +38,11 @@ BUILTIN_DETAILS = {
     "balance": ("Qₕ − Q꜀ − ṁ × Δh꜀ₒₘₚ", ("high", "low", "discharge", "suction", "hx_out", "evap_out", "eev_in", "flow")),
     "approach": ("T₁ − T₂", ()),
 }
-STATUS_KEYS = ("status", "connection", "record", "alarm")
+STATUS_KEYS = ("status", "connection", "alarm", "elapsed", "record")
+INDICATORS = (
+    ("role:high", "MPa(a)"), ("role:low", "MPa(a)"), ("role:discharge", "°C"),
+    ("role:sa_temperature", "°C"), ("role:sh", "K"), ("metric:heating_cop", ""),
+)
 
 
 class HomePage(QWidget):
@@ -49,7 +55,6 @@ class HomePage(QWidget):
         self.open_connections = open_connections
         self.status_actions = status_actions or {}
         self.status_buttons = {}
-        self.status_details = {}
         self.diagram = None
         self.describe_device = describe_device or (lambda binding: binding.source)
         self.entries = {}
@@ -58,17 +63,29 @@ class HomePage(QWidget):
         self.details_row = None
         self.row_ids = []
         self.icon_values = {}
-        self.status_columns = 0
+        self.setObjectName("monitorWorkspace")
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
-        self.scroll = QWidget()
-        outer.addWidget(self.scroll)
-        layout = QVBoxLayout(self.scroll)
-        layout.setContentsMargins(theme.PAGE_MARGIN, 4, theme.PAGE_MARGIN, 3)
-        self.icons = QGridLayout()
-        self.icons.setSpacing(4)
-        layout.addLayout(self.icons)
+        outer.setContentsMargins(8, 3, 8, 4)
+        outer.setSpacing(4)
+        self.status_strip = QWidget()
+        status_line = QHBoxLayout(self.status_strip)
+        status_line.setContentsMargins(0, 0, 0, 0)
+        status_line.setSpacing(4)
+        for key in STATUS_KEYS:
+            title = {"status": "system_state", "record": "record_state"}.get(key, key)
+            badge = StatusBadge(tr(title), compact=True)
+            badge.setWordWrap(False)
+            status_line.addWidget(badge)
+            self.icon_values[key] = badge
+        status_line.addStretch()
+        outer.addWidget(self.status_strip)
+        self.hardware_notice = StatusBadge(compact=True)
+        self.hardware_notice.update_value(tr("hardware_monitor_only"), "warning")
+        self.hardware_notice.hide()
+        status_line.addWidget(self.hardware_notice)
+        connect = QPushButton(tr("device_settings"), clicked=open_connections)
+        connect.setObjectName("monitorConnections")
+        status_line.addWidget(connect)
         self.preferences = QSettings(str(layout_path), QSettings.Format.IniFormat)
         self.actuator_order = self.read_order("home/actuators", ACTUATORS)
         self.airflow_formulas = {}
@@ -82,13 +99,31 @@ class HomePage(QWidget):
             except ValueError:
                 continue
 
-        workspace = QWidget()
-        outer.addWidget(workspace, 1)
-        self.workspace = QVBoxLayout(workspace)
-        self.workspace.setContentsMargins(theme.PAGE_MARGIN, 0, theme.PAGE_MARGIN, 5)
-        self.workspace.setSpacing(4)
+        self.precision = {key: value for key, value in self.read_json_preference("monitor2/precision", {}).items()
+                          if type(value) is int and -1 <= value <= 10}
+        records = self.read_json_preference("monitor2/indicators", list(INDICATORS))
+        self.indicators = tuple(tuple(pair) for pair in records[:6]
+                                if isinstance(pair, (list, tuple)) and len(pair) == 2
+                                and all(isinstance(value, str) for value in pair))
+        self.indicator_data = {}
+        self.indicator_names = {}
+        self.indicator_row = QHBoxLayout()
+        self.indicator_row.setSpacing(4)
+        outer.addLayout(self.indicator_row)
+        self.indicator_cells = []
+        self.build_indicators()
+
         toolbar = QHBoxLayout()
-        toolbar.addWidget(QLabel(tr("control_mode")))
+        toolbar.setSpacing(4)
+        for actions in self.status_actions.values():
+            for key, title, description, callback in actions:
+                button = QPushButton(tr(title), clicked=callback)
+                button.setObjectName(key)
+                button.setProperty("monitorControl", True)
+                button.setToolTip(tr(description))
+                button.setEnabled(False)
+                toolbar.addWidget(button)
+                self.status_buttons[key] = button
         self.control_modes = QComboBox()
         self.control_modes.setAccessibleName(tr("control_mode"))
         self.control_modes.addItem(tr("manual"), "manual")
@@ -96,42 +131,49 @@ class HomePage(QWidget):
         toolbar.addWidget(self.control_modes)
         toolbar.addStretch(1)
         layout_button = QPushButton(tr("home_layout"))
+        layout_button.setObjectName("monitorButton")
         menu = QMenu(layout_button)
         layout_button.setMenu(menu)
         menu.addAction(tr("monitor_reset_layout"), self.reset_layout)
+        menu.addAction(tr("monitor_save_layout"), self.save_splitters)
         menu.addAction(tr("monitor_fullscreen"), self.toggle_fullscreen)
+        menu.addAction(tr("monitor_indicators"), self.edit_indicators)
         menu.addAction(tr("home_airflow"), self.configure_layout)
-        self.layout_menu = menu
         if config_stability:
-            toolbar.addWidget(QPushButton(tr("stability_settings"), clicked=config_stability))
+            menu.addAction(tr("stability_settings"), config_stability)
+        if show_limits:
+            menu.addAction(tr("monitor_limits"), show_limits)
+        self.layout_menu = menu
         toolbar.addWidget(layout_button)
-        self.workspace.addLayout(toolbar)
+        outer.addLayout(toolbar)
 
         actuator_panel = QWidget()
         actuator_layout = QVBoxLayout(actuator_panel)
         actuator_layout.setContentsMargins(0, 0, 0, 0)
+        actuator_layout.setSpacing(1)
         actuator_layout.addWidget(SectionHeader(tr("home_actuators")))
-        actuator_layout.setSpacing(2)
-        headings = QHBoxLayout()
-        for key in ("home_actuators", "setpoint", "command", "feedback", "connection"):
-            headings.addWidget(QLabel(tr(key)), 1)
-        actuator_layout.addLayout(headings)
-        self.actuator_row = QVBoxLayout()
-        self.actuator_row.setSpacing(2)
-        actuator_layout.addLayout(self.actuator_row)
-        self.actuator_cards = {key: ActuatorCard(tr, key, (actuators or {}).get(key), submit)
-                               for key in ACTUATORS}
+        self.actuator_table = ActuatorTable(tr, actuators or {}, self.actuator_order, submit)
+        actuator_layout.addWidget(self.actuator_table)
 
-        panel = QFrame()
-        panel.setObjectName("panel")
+        panel = QWidget()
         measurements = QVBoxLayout(panel)
-        measurements.setContentsMargins(8, 6, 8, 8)
-        measurements.setSpacing(5)
+        measurements.setContentsMargins(0, 0, 0, 0)
+        measurements.setSpacing(2)
         titles = QHBoxLayout()
-        titles.addWidget(SectionHeader(tr("measure")), 1)
+        titles.setSpacing(4)
+        titles.addWidget(SectionHeader(tr("measure")))
+        self.filter_input = QLineEdit()
+        self.filter_input.setPlaceholderText(tr("monitor_filter"))
+        self.filter_input.setMinimumWidth(65)
+        self.filter_input.setAccessibleName(tr("monitor_filter"))
+        titles.addWidget(self.filter_input, 1)
+        self.groups = QComboBox()
+        self.groups.setMaximumWidth(115)
+        self.groups.setAccessibleName(tr("measurement_group"))
+        titles.addWidget(self.groups)
         if configure_analysis:
-            configure = QPushButton(tr("monitor_select"))
-            configure.clicked.connect(lambda: configure_analysis())
+            configure = QPushButton(tr("monitor_select"), clicked=lambda: configure_analysis())
+            configure.setObjectName("monitorButton")
             titles.addWidget(configure)
         measurements.addLayout(titles)
         self.table = ChannelTable(tr)
@@ -154,8 +196,10 @@ class HomePage(QWidget):
 
         self.summary_model = ChannelSummaryModel(tr, self)
         self.summary_model.setSourceModel(self.table.source)
-        self.measurement_views = []
+        self.filter_input.textChanged.connect(self.filter_measurements)
+        self.groups.currentIndexChanged.connect(self.filter_measurements)
         self.measurement_summary = self.measurement_view()
+        self.compact_columns = None
         measurements.addWidget(self.measurement_summary, 1)
         self.trend = trend
         self.secondary_trend = secondary_trend
@@ -165,45 +209,162 @@ class HomePage(QWidget):
         self.stability_summary = QLabel("—")
         self.stability_summary.setWordWrap(True)
         control = self.chart_panel("automatic_control")
-        if show_limits:
-            control.layout().itemAt(0).widget().setToolTip(tr("monitor_limits"))
-            menu.addAction(tr("monitor_limits"), show_limits)
         control.layout().addWidget(self.control_summary)
         control.layout().addWidget(self.stability_summary)
+        control.layout().addStretch()
         self.sections = {"measurements": panel, "actuators": actuator_panel,
-                         "trend": self.chart_panel("trend"), "trend_secondary": self.chart_panel("trend_secondary"),
+                         "trend": self.trend, "trend_secondary": self.secondary_trend,
                          "ph": self.chart_panel("analysis_ph"), "automatic_control": control}
-        self.sections["trend"].layout().addWidget(self.trend, 1)
-        if secondary_trend is not None:
-            self.sections["trend_secondary"].layout().addWidget(secondary_trend, 1)
         self.sections["ph"].layout().addWidget(self.circuit_ph, 1)
         self.workspace_scroll = QSplitter(Qt.Orientation.Horizontal)
         self.left = QSplitter(Qt.Orientation.Vertical)
         self.right = QSplitter(Qt.Orientation.Vertical)
-        self.splitters = {"main": self.workspace_scroll, "left": self.left, "right": self.right}
+        self.lower = QSplitter(Qt.Orientation.Horizontal)
+        self.splitters = {"main": self.workspace_scroll, "left": self.left, "right": self.right, "lower": self.lower}
+        for splitter in self.splitters.values():
+            splitter.setHandleWidth(5)
         self.workspace_scroll.addWidget(self.left)
         self.workspace_scroll.addWidget(self.right)
-        self.workspace.addWidget(self.workspace_scroll, 1)
+        self.workspace_scroll.setStretchFactor(0, 2)
+        self.workspace_scroll.setStretchFactor(1, 3)
+        outer.addWidget(self.workspace_scroll, 1)
+        self.left.addWidget(panel)
+        self.left.addWidget(actuator_panel)
+        self.left.setStretchFactor(0, 1)
+        self.left.setStretchFactor(1, 0)
+        self.right.addWidget(self.trend)
+        self.right.addWidget(self.secondary_trend)
+        self.right.addWidget(self.lower)
+        self.right.setStretchFactor(0, 3)
+        self.right.setStretchFactor(1, 3)
+        self.right.setStretchFactor(2, 1)
+        self.lower.addWidget(self.sections["ph"])
+        self.lower.addWidget(control)
+        self.trend.graph.maximize_requested.connect(lambda: self.maximize_region("trend"))
+        self.secondary_trend.graph.maximize_requested.connect(lambda: self.maximize_region("trend_secondary"))
         self.section_actions = {}
         for key, widget in self.sections.items():
-            (self.left if key in ("measurements", "actuators") else self.right).addWidget(widget)
             title = tr("measure" if key == "measurements" else "home_actuators" if key == "actuators" else key)
             action = menu.addAction(title)
             action.setCheckable(True)
-            action.setChecked(self.preferences.value(f"monitor/visible/{key}", True, type=bool))
+            action.setChecked(self.preferences.value(f"monitor2/visible/{key}", True, type=bool))
             action.toggled.connect(lambda visible, name=key: self.set_region_visible(name, visible))
             widget.setHidden(not action.isChecked())
             self.section_actions[key] = action
             menu.addAction(f"{tr('monitor_maximize')} · {title}", lambda name=key: self.maximize_region(name))
         self.focused_region = None
         self.focus_sizes = {}
-        self.rebuild()
-        self.apply_layout()
         self.restore_splitters()
         self.update_columns()
         for splitter in self.splitters.values():
             splitter.setChildrenCollapsible(False)
             splitter.splitterMoved.connect(self.save_splitters)
+
+    def read_json_preference(self, key, default):
+        try:
+            value = json.loads(self.preferences.value(key, "", type=str))
+        except (TypeError, ValueError):
+            return default
+        return value if isinstance(value, type(default)) else default
+
+    def build_indicators(self):
+        while self.indicator_row.count():
+            self.indicator_row.takeAt(0).widget().deleteLater()
+        self.indicator_cells = []
+        for _ in self.indicators:
+            panel = QFrame()
+            panel.setObjectName("monitorIndicator")
+            panel.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Maximum)
+            layout = QVBoxLayout(panel)
+            layout.setContentsMargins(7, 2, 7, 2)
+            layout.setSpacing(0)
+            name, value = QLabel(), QLabel("—")
+            name.setObjectName("indicatorName")
+            value.setObjectName("indicatorValue")
+            layout.addWidget(name)
+            layout.addWidget(value)
+            self.indicator_row.addWidget(panel, 1)
+            self.indicator_cells.append((name, value))
+        self.render_indicators()
+
+    def update_indicators(self, samples, names, mapping):
+        self.indicator_names = {**names, **{f"role:{role}": self.tr_key(role)
+                                           for role in ("high", "low", "discharge", "sa_temperature", "sh")}}
+        self.indicator_data = dict(samples)
+        for role, key in mapping.items():
+            lookup = key if key.startswith("metric:") else f"measurement:{key}"
+            self.indicator_data[f"role:{role}"] = samples.get(lookup)
+        self.render_indicators()
+
+    @staticmethod
+    def indicator_conversion(key, unit):
+        difference = key in ("role:sh", "metric:sh", "metric:sc", "metric:approach")
+        if difference and unit in ("°C", "degC"):
+            return "K", 1, 0
+        return UNITS.get(unit, (unit, 1, 0))
+
+    def indicator_units(self, key):
+        sample = self.indicator_data.get(key)
+        if not sample:
+            return [""]
+        return list(dict.fromkeys(["", sample.unit, *(unit for unit, (canonical, _, _) in UNITS.items()
+                                                      if canonical == sample.unit)]))
+
+    def render_indicators(self):
+        for (key, preferred), (name, value) in zip(self.indicators, self.indicator_cells, strict=True):
+            caption = self.indicator_names.get(key, self.tr_key(key.split(":")[-1]))
+            name.setText(caption)
+            name.setToolTip(caption)
+            sample = self.indicator_data.get(key)
+            if sample is None or sample.value is None or not isfinite(sample.value):
+                value.setText("—")
+                continue
+            unit = preferred or sample.unit
+            canonical, scale, offset = self.indicator_conversion(key, unit)
+            if canonical != sample.unit:
+                unit, scale, offset = sample.unit, 1, 0
+            display = (sample.value - offset) / scale
+            digits = self.precision.get(key, -1)
+            if digits < 0:
+                digits = 1 if unit in ("°C", "K") else 2
+            value.setText(f"{display:.{digits}f} {unit if unit != '1' else ''}".strip())
+            value.setToolTip(value.text())
+
+    def edit_indicators(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle(self.tr_key("monitor_indicators"))
+        form = QFormLayout(dialog)
+        rows = []
+
+        def set_units(combo, quantity, preferred=""):
+            combo.clear()
+            for unit in self.indicator_units(quantity):
+                combo.addItem(unit or self.tr_key("monitor_precision_default"), unit)
+            combo.setCurrentIndex(max(0, combo.findData(preferred)))
+
+        for slot in range(6):
+            key, current_unit = self.indicators[slot] if slot < len(self.indicators) else ("", "")
+            selector, units = QComboBox(), QComboBox()
+            selector.addItem("—", "")
+            for item, name in self.indicator_names.items():
+                selector.addItem(name, item)
+            selector.setCurrentIndex(max(0, selector.findData(key)))
+            set_units(units, key, current_unit)
+            selector.currentIndexChanged.connect(lambda _, q=selector, u=units: set_units(u, q.currentData()))
+            line = QHBoxLayout()
+            line.addWidget(selector, 1)
+            line.addWidget(units)
+            form.addRow(str(slot + 1), line)
+            rows.append((selector, units))
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.indicators = tuple((selector.currentData(), units.currentData())
+                                    for selector, units in rows if selector.currentData())
+            self.preferences.setValue("monitor2/indicators", json.dumps(self.indicators))
+            self.build_indicators()
 
     def read_order(self, key, defaults):
         value = self.preferences.value(key, "", type=str).split(",")
@@ -211,27 +372,23 @@ class HomePage(QWidget):
 
     def chart_panel(self, title):
         panel = QFrame()
-        panel.setObjectName("panel")
+        panel.setObjectName("monitorPanel")
         layout = QVBoxLayout(panel)
+        layout.setContentsMargins(5, 2, 5, 2)
+        layout.setSpacing(2)
         layout.addWidget(SectionHeader(self.tr_key(title)))
         return panel
-
-    def apply_layout(self):
-        while self.actuator_row.count():
-            self.actuator_row.takeAt(0)
-        for key in self.actuator_order:
-            self.actuator_row.addWidget(self.actuator_cards[key])
 
     def save_splitters(self, *_):
         if self.focused_region is None:
             for key, splitter in self.splitters.items():
-                self.preferences.setValue(f"monitor/splitter/{key}", splitter.saveState())
+                self.preferences.setValue(f"monitor2/splitter/{key}", splitter.saveState())
             self.preferences.sync()
 
     def restore_splitters(self):
-        for key, sizes in {"main": [510, 670], "left": [370, 160], "right": [150, 150, 150, 75]}.items():
+        for key, sizes in {"main": [480, 720], "left": [440, 156], "right": [210, 210, 140], "lower": [360, 340]}.items():
             splitter = self.splitters[key]
-            state = self.preferences.value(f"monitor/splitter/{key}")
+            state = self.preferences.value(f"monitor2/splitter/{key}")
             if not state or not splitter.restoreState(state):
                 splitter.setSizes(sizes)
             splitter.setChildrenCollapsible(False)
@@ -241,10 +398,10 @@ class HomePage(QWidget):
             self.maximize_region(self.focused_region)
         self.sections[key].setVisible(visible)
         self.update_columns()
-        self.preferences.setValue(f"monitor/visible/{key}", visible)
+        self.preferences.setValue(f"monitor2/visible/{key}", visible)
 
     def update_columns(self):
-        for splitter in (self.left, self.right):
+        for splitter in (self.lower, self.left, self.right):
             splitter.setVisible(any(not splitter.widget(i).isHidden() for i in range(splitter.count())))
 
     def maximize_region(self, key):
@@ -267,7 +424,7 @@ class HomePage(QWidget):
             self.sections[key].show()
         self.update_columns()
         for key in self.splitters:
-            self.preferences.remove(f"monitor/splitter/{key}")
+            self.preferences.remove(f"monitor2/splitter/{key}")
         self.restore_splitters()
 
     def toggle_fullscreen(self):
@@ -292,32 +449,72 @@ class HomePage(QWidget):
             self.maximize_region(self.focused_region)
         self.section_actions["trend"].setChecked(True)
 
-    def update_actuators(self, feedback, *, manual, enabled, targets=None, sent=None, source="SIMULATED", statuses=None):
-        for key, card in self.actuator_cards.items():
-            card.update_feedback(feedback.get(key), manual, enabled, self.airflow_formulas.get(key),
-                                 target=(targets or {}).get(key), sent=(sent or {}).get(key), source=source,
-                                 status=(statuses or {}).get(key, "data_offline"))
+    def update_actuators(self, feedback, *, manual, enabled, targets=None, sent=None, source="SIMULATED",
+                         statuses=None, events=None):
+        self.actuator_table.update_values(feedback, manual=manual, enabled=enabled, targets=targets or {},
+                                          sent=sent or {}, statuses=statuses or {}, events=events or {},
+                                          airflow=self.airflow_formulas)
 
     def measurement_view(self):
         view = QTableView()
+        view.setObjectName("monitorTable")
         view.setModel(self.summary_model)
         configure_table(view)
-        view.verticalHeader().setDefaultSectionSize(30)
+        view.verticalHeader().setDefaultSectionSize(23)
         view.setWordWrap(False)
-        view.setMinimumHeight(85)
+        view.setSortingEnabled(True)
+        view.sortByColumn(-1, Qt.SortOrder.AscendingOrder)
+        view.setMinimumHeight(80)
+        view.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         header = view.horizontalHeader()
+        header.setSortIndicatorClearable(True)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(self.summary_model.action_column, QHeaderView.ResizeMode.Fixed)
-        view.doubleClicked.connect(lambda index: self.show_measurement_details(index.row()))
-        self.measurement_views.append(view)
+        for column, width in enumerate((76, 56, 54, 70), 1):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Interactive)
+            view.setColumnWidth(column, width)
+        view.doubleClicked.connect(self.open_details_for_index)
+        view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        view.customContextMenuRequested.connect(lambda position: self.measurement_menu(view, position))
         return view
+
+    def filter_measurements(self, *_):
+        self.summary_model.set_filters(self.filter_input.text(), self.groups.currentData() or "")
+
+    def measurement_menu(self, view, position):
+        index = view.indexAt(position)
+        if not index.isValid():
+            return
+        key = self.row_ids[self.summary_model.mapToSource(index).row()]
+        menu = QMenu(view)
+        menu.addAction(self.tr_key("measurement_details"), lambda: self.open_details_for_index(index))
+        menu.addAction(self.tr_key("monitor_precision"), lambda: self.edit_precision(key))
+        menu.exec(view.viewport().mapToGlobal(position))
+
+    def open_details_for_index(self, index):
+        if index.isValid():
+            self.show_measurement_details(self.summary_model.mapToSource(index).row())
 
     def show_measurement_details(self, row):
         self.details_row = self.row_ids[row]
         self.update_details()
         self.measurement_details.open()
+
+    def edit_precision(self, key):
+        dialog = QDialog(self)
+        dialog.setWindowTitle(self.tr_key("monitor_precision"))
+        form = QFormLayout(dialog)
+        digits = QSpinBox()
+        digits.setRange(-1, 10)
+        digits.setSpecialValueText(self.tr_key("monitor_precision_default"))
+        digits.setValue(self.precision.get(key, -1))
+        form.addRow(self.entries[key][1], digits)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.precision[key] = digits.value()
+            self.preferences.setValue("monitor2/precision", json.dumps(self.precision))
 
     def update_details(self):
         entry = self.entries.get(self.details_row)
@@ -353,26 +550,24 @@ class HomePage(QWidget):
                                 for key in dict.fromkeys(diagram.analysis.displayed_metrics))
         self.rebuild_measurements()
         self.update_details()
-        self.fit_overview()
 
     def rebuild_measurements(self):
         self.row_ids = list(self.entries)
         self.table.set_rows([(name, self.tr_key(kind)) for kind, name, _ in self.entries.values()])
-        for view in self.measurement_views:
-            width = 0
-            for row, key in enumerate(self.row_ids):
-                caption = self.tr_key("measurement_details")
-                button = QPushButton(caption)
-                button.setObjectName("measurementRowDetails")
-                button.setAccessibleName(f"{caption} · {self.entries[key][1]}")
-                button.ensurePolished()
-                button.setMinimumSize(button.sizeHint().width(), 24)
-                button.clicked.connect(lambda _checked, row=row: self.show_measurement_details(row))
-                column = self.summary_model.action_column
-                view.setIndexWidget(self.summary_model.index(row, column), button)
-                width = max(width, button.minimumWidth() + 12)
-            if width:
-                view.setColumnWidth(self.summary_model.action_column, width)
+        groups = set()
+        for row, (kind, _, item) in enumerate(self.entries.values()):
+            group = getattr(item, "group", "") or self.tr_key(kind)
+            groups.add(group)
+            self.table.source.item(row, 1).setData(group, GROUP)
+        current = self.groups.currentData()
+        self.groups.blockSignals(True)
+        self.groups.clear()
+        self.groups.addItem(self.tr_key("monitor_all_groups"), "")
+        for group in sorted(groups):
+            self.groups.addItem(group, group)
+        self.groups.setCurrentIndex(max(0, self.groups.findData(current)))
+        self.groups.blockSignals(False)
+        self.filter_measurements()
 
     def update_circuit_metrics(self, frame, formulas, points, cycle, reading_service):
         now = datetime.now(UTC)
@@ -412,8 +607,9 @@ class HomePage(QWidget):
                 sample = reading_service.raw_sample(item, now)
                 if sample is not None:
                     raw = f"{sample[0]:.9g} {sample[1]}".strip()
-                status = ("data_offline" if not binding.source else
-                          ("waiting_data" if reading is None else (reading.invalid_reason or source)))
+                status = (reading.invalid_reason or source) if reading else (
+                    "waiting_data" if binding.source else "data_offline"
+                )
                 input_unit = binding.input_unit or (sample[1] if sample else "")
                 conversion = ((reading_service.sensor_unit(item), binding.scale, binding.offset)
                               if binding.input_unit else UNITS.get(input_unit))
@@ -458,14 +654,17 @@ class HomePage(QWidget):
                     status = source
             if value is not None and not isfinite(value):
                 value, stamp, status = None, None, "invalid_data"
-            current = f"{value:.6g}" if value is not None else "—"
+            digits = self.precision.get(key, -1)
+            if digits < 0:
+                channel = self.channels.get(item.sensor.display_channel) if kind == "measurement" else None
+                digits = channel.decimals if channel and unit == channel.display_unit else {
+                    "MPa(a)": 2, "°C": 1, "K": 1, "rpm": 0, "pulse": 0, "m³/h": 0, "%RH": 1,
+                }.get(unit, 2)
+            current = f"{value:.{digits}f}" if value is not None else "—"
             rate = (reading_service.comparison(key, value, stamp, self.diagram.analysis.comparison_seconds)
                     if stamp else None)
-            display_status = tr(status)
-            label = self.table.source.item(row, 1)
-            caption = f"{name} · {tr(source)}"
-            if label.text() != caption:
-                label.setText(caption)
+            display_status = tr({"SIMULATED": "monitor_sim_short", "MEASURED": "monitor_valid_short",
+                                 "TEST_INPUT": "monitor_test_short", "metric": "monitor_calc_short"}.get(status, status))
             self.table.update_reading(row, raw, current, unit, display_status,
                                       "primary" if value is not None else "neutral", rate)
             details.extend((("current_value", f"{current} {unit}".strip()),
@@ -477,84 +676,32 @@ class HomePage(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self.fit_overview()
-
-    def fit_overview(self):
-        self.arrange_status_cards(self.width() - 2 * theme.PAGE_MARGIN)
-
-    def arrange_status_cards(self, width: int) -> None:
-        cards = [badge.parentWidget() for badge in self.icon_values.values()]
-        sizes = [card.minimumSizeHint().width() for card in cards]
-        columns = len(cards)
-        while columns > 1:
-            required = sum(max(sizes[column::columns]) for column in range(columns))
-            if required + (columns - 1) * self.icons.spacing() <= width:
-                break
-            columns -= 1
-        if columns == self.status_columns:
+        chart_minimum = 95 if event.size().height() < 520 else 114
+        for trend in (self.trend, self.secondary_trend):
+            if trend.graph.minimumHeight() != chart_minimum:
+                trend.graph.setMinimumHeight(chart_minimum)
+        compact = event.size().width() < 1090
+        if compact == self.compact_columns:
             return
-        self.status_columns = columns
-        while self.icons.count():
-            self.icons.takeAt(0)
-        for column in range(5):
-            self.icons.setColumnStretch(column, int(column < columns))
-        for index, card in enumerate(cards):
-            self.icons.addWidget(card, index // columns, index % columns)
-
-    def rebuild(self):
-        while self.icons.count():
-            self.icons.takeAt(0).widget().deleteLater()
-        self.status_columns = 0
-        self.icon_values.clear()
-        self.status_buttons.clear()
-        self.status_details.clear()
-        keys = (*STATUS_KEYS, "elapsed")
-        for key in keys:
-            show_detail = key in ("connection", "record")
-            actions = self.status_actions.get(key)
-            tile = StatusCard(
-                self.tr_key({"status": "system_state", "record": "record_state"}.get(key, key)),
-                key,
-                action=self.open_connections if key == "connection" else None, action_label=self.tr_key("device_settings"),
-                has_secondary=show_detail or bool(actions),
-            )
-            self.icons.addWidget(tile)
-            self.icon_values[key] = tile.badge
-            if show_detail:
-                detail = QLabel("—")
-                detail.setObjectName("statusDetail")
-                detail.setTextFormat(Qt.TextFormat.PlainText)
-                tile.secondary.addWidget(detail)
-                self.status_details[key] = detail
-            if actions:
-                buttons = QHBoxLayout()
-                buttons.setSpacing(4)
-                for action_id, title, description, callback in actions:
-                    button = QPushButton(self.tr_key(title))
-                    button.setObjectName(action_id)
-                    button.setProperty("compactStatusAction", True)
-                    button.setToolTip(self.tr_key(description))
-                    button.setAccessibleName(self.tr_key(description))
-                    button.setEnabled(False)
-                    button.clicked.connect(callback)
-                    buttons.addWidget(button)
-                    self.status_buttons[action_id] = button
-                buttons.addStretch(1)
-                tile.secondary.addLayout(buttons)
-            if show_detail or actions:
-                tile.secondary.addStretch()
-        self.fit_overview()
+        self.compact_columns = compact
+        for column, width in enumerate((60, 64, 35, 51) if compact else (76, 67, 54, 70), 1):
+            self.measurement_summary.setColumnWidth(column, width)
+        self.actuator_table.resize_columns(compact)
+        self.filter_input.setPlaceholderText(self.tr_key("monitor_filter_compact" if compact else "monitor_filter"))
 
     def update_quick_status(self, *, devices, started, duration, enabled):
-        if connection := self.status_details.get("connection"):
-            connection.setText("\n".join(devices) if devices else "—")
-        if record := self.status_details.get("record"):
-            record.setText(f"{self.tr_key('home_record_started')}  {started}\n"
-                           f"{self.tr_key('home_record_duration')}  {duration}")
+        self.icon_values["connection"].setToolTip("\n".join(devices))
+        tr = self.tr_key
+        self.icon_values["record"].setToolTip(f"{tr('home_record_started')}  {started}\n"
+                                             f"{tr('home_record_duration')}  {duration}")
         for name, button in self.status_buttons.items():
             button.setEnabled(enabled[name])
-        self.fit_overview()
 
     def update_data(self, statuses):
         for key, label in self.icon_values.items():
-            label.update_value(*statuses.get(key, ("—", "neutral")))
+            value, tone = statuses.get(key, ("—", "neutral"))
+            if key == "alarm" and tone == "danger" and len(value) > 23:
+                label.update_value(self.tr_key("monitor_active_alarm"), tone)
+                label.setToolTip(value)
+            else:
+                label.update_value(value, tone)

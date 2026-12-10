@@ -91,7 +91,7 @@ def test_first_start_requires_drawing_and_reopens_default(tmp_path, monkeypatch)
         window.render()
         app.processEvents()
         assert "metric:sh" in window.home.row_ids
-        assert window.home.scroll.height() > 0
+        assert window.home.status_strip.height() > 0
         assert not window.home.icon_values["status"].visibleRegion().isEmpty()
         assert window.home.workspace_scroll.geometry().bottom() < window.home.height()
         with pytest.raises(ConfigError, match="circuit_invalid_link"):

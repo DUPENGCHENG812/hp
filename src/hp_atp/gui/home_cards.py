@@ -4,10 +4,11 @@ from math import isfinite
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QFrame, QGridLayout, QHBoxLayout,
-    QLabel, QLineEdit, QPushButton, QVBoxLayout,
+    QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QHeaderView,
+    QLabel, QLineEdit, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
 )
 
+from hp_atp.gui.components import configure_table
 from hp_atp.models.circuit_analysis import Formula
 
 
@@ -25,87 +26,111 @@ class CommandInput(QDoubleSpinBox):
         event.ignore()
 
 
-class ActuatorCard(QFrame):
-    def __init__(self, tr, key, spec, submit):
-        super().__init__()
-        self.tr, self.key, self.spec = tr, key, spec
-        self.setObjectName("panel")
-        layout = QGridLayout(self)
-        layout.setContentsMargins(5, 2, 5, 2)
-        layout.setHorizontalSpacing(5)
-        label = QLabel(tr(LABELS[key]))
-        label.setWordWrap(True)
-        layout.addWidget(label, 0, 0)
-        self.value = QLabel("—")
-        self.value.setObjectName("actuatorFeedback")
-        self.value.setTextFormat(Qt.TextFormat.PlainText)
-        layout.addWidget(self.value, 0, 3)
-        self.target = QLabel()
-        self.target.setTextFormat(Qt.TextFormat.PlainText)
-        layout.addWidget(self.target, 0, 1)
-        self.sent = QLabel("—")
-        layout.addWidget(self.sent, 0, 2)
-        self.connection = QLabel("—")
-        layout.addWidget(self.connection, 0, 4)
-        self.flow = None
-        if key in FANS:
-            self.flow = QLabel()
-            self.flow.setTextFormat(Qt.TextFormat.PlainText)
-            layout.addWidget(self.flow, 1, 0, 1, 3)
-        self.commands = QFrame()
-        controls = QVBoxLayout(self.commands)
-        controls.setContentsMargins(0, 0, 0, 0)
-        row = QHBoxLayout()
-        controls.addLayout(row)
-        self.command = CommandInput()
-        self.command.setAccessibleName(f"{label.text()} · {tr('command')}")
-        if spec:
-            self.command.setDecimals(1 if key == "compressor" else 0)
-            self.command.setRange(spec.min, spec.max)
-            self.command.setSingleStep(spec.step)
-            self.command.setValue(spec.initial)
-            self.command.setSuffix(f" {spec.unit}" if spec.unit else "")
-        row.addWidget(self.command, 1)
-        self.send = QPushButton(tr("apply"))
-        self.command_status = QLabel()
-        self.command_status.setTextFormat(Qt.TextFormat.PlainText)
-        self.command_status.setWordWrap(True)
-        self.command_status.hide()
-        controls.addWidget(self.command_status)
+class ActuatorTable(QTableWidget):
+    def __init__(self, tr, specs, order, submit):
+        super().__init__(len(order), 6)
+        self.tr, self.specs, self.order, self.submit = tr, specs, order, submit
+        self.inputs, self.buttons, self.notes = {}, {}, {}
+        self.dirty = set()
+        self.setObjectName("monitorTable")
+        self.setHorizontalHeaderLabels([tr(key) for key in (
+            "device", "setpoint", "command", "feedback", "connection", "apply",
+        )])
+        configure_table(self)
+        self.verticalHeader().setDefaultSectionSize(25)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setMinimumHeight(129)
+        self.setMaximumHeight(145)
+        header = self.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for column, size in enumerate((69, 57, 57, 79, 54), 1):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Interactive)
+            self.setColumnWidth(column, size)
+        for row, key in enumerate(order):
+            spec = specs.get(key)
+            label = {"eev": "EV", "sa_fan": "SA", "ea_fan": "EA"}.get(key, tr(key))
+            for column in range(6):
+                cell = QTableWidgetItem(f"{label} ({spec.unit})" if column == 0 and spec and spec.unit else label
+                                        if column == 0 else "—")
+                if column in (1, 2, 3):
+                    cell.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                self.setItem(row, column, cell)
+            control = CommandInput()
+            control.setObjectName("actuatorInput")
+            control.setAccessibleName(f"{label} · {tr('setpoint')}")
+            if spec:
+                control.setDecimals(1 if key == "compressor" else 0)
+                control.setRange(spec.min, spec.max)
+                control.setSingleStep(spec.step)
+            control.lineEdit().textEdited.connect(lambda _, actuator=key: self.dirty.add(actuator))
+            control.valueChanged.connect(lambda _, actuator=key: self.dirty.add(actuator))
+            control.editingFinished.connect(lambda actuator=key: self.dirty.add(actuator))
+            self.inputs[key] = control
+            button = QPushButton(tr("apply"))
+            button.setObjectName("actuatorApply")
+            button.clicked.connect(lambda _, actuator=key: self.send(actuator))
+            self.buttons[key] = button
 
-        def send_command():
-            self.command_status.setText(submit(key, self.command.value()) or "")
-            self.command_status.setVisible(bool(self.command_status.text()))
+    def resize_columns(self, compact):
+        for column, size in enumerate((55, 43, 43, 50, 41) if compact else (69, 57, 57, 79, 54), 1):
+            self.setColumnWidth(column, size)
 
-        self.send.clicked.connect(send_command)
-        row.addWidget(self.send)
-        layout.addWidget(self.commands, 1, 3, 1, 2)
-        self.update_feedback(None, True, False, None)
+    def send(self, key):
+        if self.buttons[key].isEnabled():
+            self.notes[key] = self.submit(key, self.inputs[key].value()) or ""
+            self.dirty.discard(key)
 
-    def update_feedback(self, value, manual, enabled, formula, *, target=None, sent=None, source="SIMULATED", status="data_offline"):
-        valid = value is not None and isfinite(value) and self.spec is not None
-        self.value.setText(f"{value:.6g} {self.spec.unit}".strip() if valid else "—")
-        self.value.setToolTip(self.tr(source if valid else "data_offline"))
-        target_text = f"{target:.6g} {self.spec.unit}".strip() if self.spec and target is not None else "—"
-        self.target.setText(target_text)
-        self.target.setToolTip(self.tr("setpoint"))
-        self.sent.setText(f"{sent:.6g} {self.spec.unit}".strip() if self.spec and sent is not None else "—")
-        self.sent.setToolTip(self.tr("command"))
-        self.connection.setText(self.tr(status))
-        self.connection.setToolTip(self.tr("communication_status"))
-        self.commands.setVisible(manual)
-        self.commands.setEnabled(enabled and self.spec is not None)
-        if not enabled:
-            self.command_status.clear()
-            self.command_status.hide()
-        if self.flow is not None:
-            airflow = "—"
-            if valid and self.spec.unit.lower() == "rpm" and formula:
+    def show_editor(self, row, column, widget, active):
+        current = self.cellWidget(row, column)
+        if active and current is None:
+            # Embedded widgets are owned by the table. Keep them installed and swap visibility.
+            self.setCellWidget(row, column, widget)
+        if active or current is not None:
+            widget.setVisible(active)
+        if column == 1 and active:
+            self.item(row, column).setText("")
+
+    def update_values(self, feedback, *, manual, enabled, targets, sent, statuses, events, airflow):
+        for row, key in enumerate(self.order):
+            spec = self.specs.get(key)
+            target, actual = targets.get(key), feedback.get(key)
+            editable = bool(manual and enabled and spec)
+            control = self.inputs[key]
+            if not editable:
+                self.dirty.discard(key)
+                self.notes.pop(key, None)
+            if key not in self.dirty and not control.hasFocus() and spec:
+                blocker = control.blockSignals(True)
+                control.setValue(spec.initial if target is None else target)
+                control.blockSignals(blocker)
+            control.setToolTip(f"{self.tr('setpoint')}  {target:g}" if target is not None else self.tr("setpoint"))
+            self.show_editor(row, 1, control, editable)
+            self.buttons[key].setEnabled(editable)
+            self.show_editor(row, 5, self.buttons[key], editable)
+            for column, value in ((1, None if editable else target), (2, sent.get(key)), (3, actual)):
+                self.item(row, column).setText("" if column == 1 and editable else
+                                               f"{value:g}" if value is not None else "—")
+            self.item(row, 5).setText("" if editable else "—")
+            source = statuses.get(key, "data_offline")
+            status = self.tr("monitor_sim_short" if source == "SIMULATED" else source)
+            event = events.get(key)
+            if event:
+                name, reason, stamp = event
+                status = self.tr(name)
+                description = f"{status} · {stamp}" + (f" · {self.tr(reason)}" if reason else "")
+            else:
+                description = status
+            self.item(row, 4).setText(status)
+            self.item(row, 4).setToolTip("\n".join(filter(None, (self.tr(source), description, self.notes.get(key)))))
+            formula = airflow.get(key)
+            tooltip = self.tr(key) + (f" · {spec.unit}" if spec and spec.unit else "")
+            if formula and actual is not None and isfinite(actual):
                 try:
-                    airflow = f"{formula.evaluate({'rpm': value}):.6g} {formula.unit}".strip()
+                    tooltip += f" · {self.tr('home_airflow')} {formula.evaluate({'rpm': actual}):.6g} {formula.unit}"
                 except (ArithmeticError, ValueError):
                     pass
-            self.flow.setText(f"{self.tr('home_airflow')}  {airflow}")
+            self.item(row, 0).setToolTip(tooltip)
 
 
 class AirflowDialog(QDialog):

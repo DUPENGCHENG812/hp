@@ -80,9 +80,9 @@ class NavigationItem(QListWidgetItem):
 
 
 class StatusBadge(QLabel):
-    def __init__(self, label: str = "") -> None:
+    def __init__(self, label: str = "", *, compact=False) -> None:
         super().__init__()
-        self.label = label
+        self.label, self.compact = label, compact
         self.value, self.tone = "", ""
         self.setTextFormat(Qt.TextFormat.PlainText)
         self.setWordWrap(True)
@@ -94,8 +94,9 @@ class StatusBadge(QLabel):
         self.setToolTip(self.text())
         if tone != self.tone:
             ink, background = theme.TONES[tone]
+            padding = "2px 5px" if self.compact else "4px 7px"
             self.setStyleSheet(
-                f"color: {ink}; background: {background}; border-radius: 4px; padding: 4px 7px; font-weight: 600;"
+                f"color: {ink}; background: {background}; border-radius: 3px; padding: {padding}; font-weight: 600;"
             )
         self.value, self.tone = value, tone
 

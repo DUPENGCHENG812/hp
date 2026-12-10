@@ -36,7 +36,11 @@ def test_language_setting_is_persisted_to_the_active_config(tmp_path):
             assert settings.language == previous
             assert window.windowTitle() == "ThermoLab"
             assert window.findChild(QLabel, "brand").text() == "ThermoLab"
-            assert window.nav.item(window.pages["thermo"]).text() == title
+            item = window.nav.item(window.pages["thermo"])
+            assert item.text() == "" and item.toolTip() == title
+            assert window.sidebar.width() == 48
+            window.toggle_navigation()
+            assert item.text() == title
             assert window.language_settings.choice.currentData() == previous
             window.language_settings.choice.setCurrentIndex(window.language_settings.choice.findData(language))
             window.language_settings.save_button.click()
@@ -63,8 +67,9 @@ def test_window_starts_disconnected_and_simulation_can_be_toggled(tmp_path, monk
     assert not window.buttons["estop"].isEnabled()
     assert not window.experiment.controls["record_start"].isEnabled()
     assert "metric:sh" in window.home.row_ids
-    assert window.home.actuator_cards["compressor"].value.text() == "—"
-    assert window.home.actuator_cards["eev"].value.text() == "—"
+    actuators = window.home.actuator_table
+    assert actuators.item(0, 3).text() == "—"
+    assert actuators.item(1, 3).text() == "—"
 
     window.simulation_button.click()
     assert session.state == SystemState.IDLE
@@ -72,8 +77,8 @@ def test_window_starts_disconnected_and_simulation_can_be_toggled(tmp_path, monk
     assert session.measurements["high"].valid
     session.client.model.feedback.update(compressor=31.5, eev=215)
     window.render()
-    assert window.home.actuator_cards["compressor"].value.text() == "31.5 Hz"
-    assert window.home.actuator_cards["eev"].value.text() == "215 pulse"
+    assert actuators.item(0, 3).text() == "31.5"
+    assert actuators.item(1, 3).text() == "215"
     assert window.trend.buffer.series
     assert "metric:sh" in window.home.row_ids
     window.experiment.fields["name"].setText("Simulation toggle")
@@ -96,7 +101,7 @@ def test_window_starts_disconnected_and_simulation_can_be_toggled(tmp_path, monk
     assert modes.isEnabled()
     window.home.control_modes.setCurrentIndex(window.home.control_modes.findData("automatic"))
     assert modes.currentData() == "automatic"
-    assert window.home.actuator_cards["compressor"].commands.isHidden()
+    assert not actuators.buttons["compressor"].isEnabled()
     assert not window.automatic_notice.isHidden()
     assert not window.buttons["start"].isEnabled()
     assert window.buttons["estop"].isEnabled()
@@ -106,7 +111,7 @@ def test_window_starts_disconnected_and_simulation_can_be_toggled(tmp_path, monk
     modes.setCurrentIndex(modes.findData("manual"))
     assert window.automatic_notice.isHidden()
     assert window.home.control_modes.currentData() == "manual"
-    assert not window.home.actuator_cards["compressor"].commands.isHidden()
+    assert not actuators.buttons["compressor"].isEnabled()
     monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Cancel)
     window.buttons["start"].click()
     assert session.state == SystemState.IDLE
@@ -115,12 +120,11 @@ def test_window_starts_disconnected_and_simulation_can_be_toggled(tmp_path, monk
     assert session.state == SystemState.RUNNING
     assert not modes.isEnabled()
     window.nav.setCurrentRow(window.pages["home"])
-    card = window.home.actuator_cards["compressor"]
-    assert card.send.isEnabled()
-    card.command.setValue(60)
+    assert actuators.buttons["compressor"].isEnabled()
+    actuators.inputs["compressor"].setValue(60)
     assert not session.dispatched
-    card.send.click()
-    assert card.command_status.text() == window.tr_key("home_command_accepted")
+    actuators.buttons["compressor"].click()
+    assert actuators.notes["compressor"] == window.tr_key("home_command_accepted")
     assert session.dispatched["compressor"] == 60
     window.nav.setCurrentRow(window.pages["manual"])
     window.buttons["estop"].click()
@@ -144,67 +148,54 @@ def test_home_status_actions_show_live_devices_and_recording_duration(tmp_path, 
         app.processEvents()
         window.render()
         home = window.home
-        grid = home.icons
-        connection_card = home.icon_values["connection"].parentWidget()
-        for width in (1400, 850, 1400):
+        for width in (1400, 920, 1400):
             window.resize(width, 760)
             app.processEvents()
             window.render()
-            columns = home.status_columns
-            assert grid.getItemPosition(grid.indexOf(connection_card)) == (1 // columns, 1 % columns, 1, 1)
-            elapsed_card = home.icon_values["elapsed"].parentWidget()
-            assert grid.getItemPosition(grid.indexOf(elapsed_card)) == (4 // columns, 4 % columns, 1, 1)
-            assert all(not label.wordWrap() for label in (*home.icon_values.values(), *home.status_details.values()))
-        assert home.findChild(QLabel, "heading") is None
-        assert home.findChild(QPushButton, "estop") is None
-        buttons = window.home.status_buttons
-        details = window.home.status_details
-        for key in ("connection", "record"):
-            badge = home.icon_values[key]
-            badge.parentWidget().layout().activate()
-            assert details[key].x() > badge.geometry().right()
-            assert details[key].font().pixelSize() < badge.font().pixelSize()
-        assert buttons["stop"].x() > home.icon_values["status"].geometry().right()
+            assert all(label.parentWidget() is home.status_strip for label in home.icon_values.values())
+            assert all(not label.wordWrap() for label in home.icon_values.values())
+        buttons = home.status_buttons
+        details = home.icon_values
         assert all(not button.isEnabled() for button in buttons.values())
-        assert "P1 · Not configured" in details["connection"].text()
-        assert "HIOKI LR8450 · Not configured" in details["connection"].text()
-        assert "YOKOGAWA WT1806R · Not configured" in details["connection"].text()
+        assert "P1 · Not configured" in details["connection"].toolTip()
+        assert "HIOKI LR8450 · Not configured" in details["connection"].toolTip()
+        assert "YOKOGAWA WT1806R · Not configured" in details["connection"].toolTip()
         board = BoardProfile("DAIKIN P1", port="COM6")
         window.startup_checks.boards = (board,)
         window.startup_checks.rows[board.identifier] = CheckRow(board.name, "device_com_seen", "success", board.port)
         window.startup_checks.network_result("device_meter", "device_tcp_ok", "")
         window.render()
-        assert "DAIKIN P1 (COM6) · COM detected" in details["connection"].text()
-        assert "YOKOGAWA WT1806R · TCP test passed" in details["connection"].text()
+        assert "DAIKIN P1 (COM6) · COM detected" in details["connection"].toolTip()
+        assert "YOKOGAWA WT1806R · TCP test passed" in details["connection"].toolTip()
         assert "Interface detected" in window.home.icon_values["connection"].text()
 
         window.circuit_readings.set_device_value("logger", "", "U1-01", 25.0, "°C", datetime.now(UTC), 60)
         window.render()
-        assert "HIOKI LR8450 · Receiving data" in details["connection"].text()
+        assert "HIOKI LR8450 · Receiving data" in details["connection"].toolTip()
         assert "Connected" in window.home.icon_values["connection"].text()
         window.circuit_readings.clear_source("logger")
 
         window.simulation_button.click()
-        assert "MockClient" not in details["connection"].text()
-        assert "HIOKI LR8450 · Not configured" in details["connection"].text()
+        assert "MockClient" not in details["connection"].toolTip()
+        assert "HIOKI LR8450 · Not configured" in details["connection"].toolTip()
         assert "SIMULATION" in window.mode.text()
         assert buttons["record_start"].isEnabled()
         buttons["record_start"].click()
         assert window.recorder.state == "recording"
         start_text = window.recorder.started_at.astimezone().strftime("%Y-%m-%d %H:%M:%S")
-        assert start_text in details["record"].text()
+        assert start_text in details["record"].toolTip()
         assert not buttons["record_start"].isEnabled()
         clock[0] += 30
         window.experiment.controls["pause"].click()
         clock[0] += 45
         window.render()
-        assert "0:01:15" in details["record"].text()
+        assert "0:01:15" in details["record"].toolTip()
         buttons["record_stop"].click()
         clock[0] += 5
         window.render()
         assert window.recorder.state == "idle"
-        assert start_text in details["record"].text()
-        assert "0:01:15" in details["record"].text()
+        assert start_text in details["record"].toolTip()
+        assert "0:01:15" in details["record"].toolTip()
         assert not buttons["record_stop"].isEnabled()
 
         session.start()
@@ -229,7 +220,7 @@ def test_trend_png_export_and_refprop_offline_gui(tmp_path, monkeypatch):
     window.show()
     window.simulation_button.click()
     assert window.stack.currentWidget() is window.home
-    assert window.trend.parentWidget() is window.home.sections["trend"]
+    assert window.trend is window.home.sections["trend"]
     window.refresh()
     app.processEvents()
     target = tmp_path / "trend.png"
@@ -311,8 +302,8 @@ def test_circuit_measurements_follow_real_bindings_and_show_row_details(tmp_path
         window.circuit_readings.set_device_value("logger", "", "CH1_1", 2, "V", now, 30)
         window.circuit_readings.set_device_value("logger", "", "CH1_2", 1, "MPa", now, 30)
         window.refresh()
-        assert home.table.source.item(gauge, 4).text() == "2"
-        assert home.table.source.item(formula, 4).text() == "2"
+        assert float(home.table.source.item(gauge, 4).text()) == 2
+        assert float(home.table.source.item(formula, 4).text()) == 2
         if window.property_service.pending:
             window.property_service.pending[1].result(timeout=3)
         window.property_service.last = float("-inf")
@@ -320,11 +311,13 @@ def test_circuit_measurements_follow_real_bindings_and_show_row_details(tmp_path
         if window.property_service.pending:
             window.property_service.pending[1].result(timeout=3)
         window.sample()
-        assert home.table.source.item(metric, 4).text() == "2"
+        assert float(home.table.source.item(metric, 4).text()) == 2
         summary = home.measurement_summary
-        details = summary.indexWidget(summary.model().index(gauge, 3))
-        assert details.width() >= details.sizeHint().width()
-        details.click()
+        assert summary.indexWidget(summary.model().index(gauge, 3)) is None
+        home.filter_input.setText("Test gauge")
+        assert summary.model().rowCount() == 1
+        summary.doubleClicked.emit(summary.model().index(0, 0))
+        assert home.details_row == "measurement:gauge"
         content = home.detail_text.toPlainText()
         assert "CH1_1" in content and "2 V" in content and "CH1_2" not in content
         home.measurement_details.reject()
@@ -544,12 +537,9 @@ def test_home_splitter_region_controls_and_fan_airflow(tmp_path):
     window = MainWindow(ConfigManager.defaults(), session, tmp_path / "refprop.json")
     try:
         home = window.home
-        assert tuple(home.actuator_cards) == ("compressor", "eev", "sa_fan", "ea_fan")
-        assert home.actuator_cards["sa_fan"].flow.text().endswith("—")
-        home.actuator_order = ("ea_fan", "sa_fan", "eev", "compressor")
-        home.apply_layout()
-        assert home.actuator_row.itemAt(0).widget() is home.actuator_cards["ea_fan"]
-        assert home.right.count() == 4
+        assert home.actuator_table.order == ("compressor", "eev", "sa_fan", "ea_fan")
+        assert home.actuator_table.rowCount() == 4
+        assert home.right.count() == 3 and home.lower.count() == 2
         home.maximize_region("ph")
         assert not home.sections["ph"].isHidden()
         assert home.sections["trend"].isHidden()
@@ -559,18 +549,18 @@ def test_home_splitter_region_controls_and_fan_airflow(tmp_path):
         assert home.sections["ph"].isHidden()
         home.section_actions["ph"].setChecked(True)
         assert not home.sections["ph"].isHidden()
-        assert window.trend.parentWidget() is home.sections["trend"]
+        assert window.trend is home.sections["trend"]
         home.airflow_formulas["sa_fan"] = Formula("SA", "rpm / 2", "m³/h")
         home.update_actuators({"sa_fan": 500, "ea_fan": 300}, manual=False, enabled=False)
-        assert home.actuator_cards["sa_fan"].flow.text().endswith("250 m³/h")
-        assert home.actuator_cards["ea_fan"].flow.text().endswith("—")
+        assert "250 m³/h" in home.actuator_table.item(2, 0).toolTip()
+        assert "m³/h" not in home.actuator_table.item(3, 0).toolTip()
         home.update_actuators({}, manual=True, enabled=False)
-        assert home.actuator_cards["sa_fan"].flow.text().endswith("—")
+        assert "m³/h" not in home.actuator_table.item(2, 0).toolTip()
     finally:
         window.close()
 
 
-@pytest.mark.parametrize(("width", "height"), [(1366, 768), (1920, 1080)])
+@pytest.mark.parametrize(("width", "height"), [(1366, 768), (1920, 1080), (2560, 1440)])
 def test_monitor_splitters_fit_viewport_and_persist(tmp_path, width, height):
     app = QApplication.instance() or QApplication([])
     settings = replace(ConfigManager.defaults(), data_directory=str(tmp_path / "experiments"))
