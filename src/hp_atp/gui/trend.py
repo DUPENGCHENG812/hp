@@ -145,29 +145,6 @@ class TrendChart(pg.GraphicsLayoutWidget):
                 view.setGeometry(primary.sceneBoundingRect())
                 view.linkedViewChanged(primary, view.XAxis)
 
-    def reset_plot(self) -> None:
-        # The scene can still have a paint event queued for detached items.
-        # Keep their Qt wrappers alive until the event loop has processed the rebuild.
-        retired = (*self.ci.items, *self.ci.itemBorders.values(), *self.axes.values())
-        if self.plot is not None:
-            primary = self.plot.getViewBox()
-            primary.sigResized.disconnect(self.align_axes)
-            self.time_axis.unlinkFromView()
-            for axis, view in self.axes.values():
-                axis.unlinkFromView()
-                if view is not primary:
-                    view.setXLink(None)
-                    self.scene().removeItem(view)
-        self.axes.clear()
-        self.guides = ()
-        self.stability_regions = ()
-        self.plot = None
-        self.time_axis = None
-        self.has_data = False
-        self.ci.clear()
-        if retired:
-            QTimer.singleShot(0, lambda keep_alive=retired: None)
-
     def set_populated_axes(self, units: set[str]) -> None:
         self.has_data = bool(units)
         for unit, (axis, _) in self.axes.items():
@@ -239,6 +216,7 @@ class TrendChart(pg.GraphicsLayoutWidget):
 
 class TrendPage(QWidget):
     redraw_requested = Signal()
+    maximize_requested = Signal()
     redraw_interval_s = 0.25
 
     def __init__(self, tr, variables, capacity=7201, *, initial=("high", "low"), compact=False, title="trend", preference_path=None):
@@ -392,6 +370,7 @@ class TrendPage(QWidget):
         )
         self.readout.hide()
         self.graph.cursor_moved.connect(self.hover)
+        self.graph.maximize_requested.connect(self.maximize_requested.emit)
         self.plots = {}
         self.curves = {}
         if profile := self.read_setting(self.profile_key):
@@ -757,6 +736,29 @@ class TrendPage(QWidget):
             except (OSError, ValueError, KeyError, TypeError, CSVError) as exc:
                 self.message.setText(f"{experiment} · {exc}")
 
+    def replace_chart(self):
+        previous = self.graph
+        if previous.plot is None:
+            return
+        previous.cursor_moved.disconnect(self.hover)
+        primary = previous.plot.getViewBox()
+        primary.sigXRangeChanged.disconnect(self.sync_range)
+        primary.sigRangeChangedManually.disconnect(self.auto_scroll_interaction)
+        previous.clear_pointer()
+        self.graph = TrendChart(previous.time_label, compact=previous.compact)
+        self.graph.setMinimumHeight(previous.minimumHeight())
+        self.graph.setSizePolicy(previous.sizePolicy())
+        self.graph.cursor_moved.connect(self.hover)
+        self.graph.maximize_requested.connect(self.maximize_requested.emit)
+        if previous.compact:
+            self.empty.setParent(self.graph.viewport())
+        self.readout.setParent(self.graph.viewport())
+        self.layout().replaceWidget(previous, self.graph)
+        previous.hide()
+        # Retire the entire view with its scene. Removing and recreating axes
+        # inside a scene with a queued paint can leave native items dangling.
+        previous.deleteLater()
+
     def draw(self):
         if self.pause.isChecked():
             return
@@ -770,7 +772,7 @@ class TrendPage(QWidget):
                 return
         if self.dirty:
             self.references.clear()
-            self.graph.reset_plot()
+            self.replace_chart()
             axes, self.trace_axes = axis_layout(
                 self.selected(), self.variables, self.axis_specs, self.axis_bindings, theme.CURVES,
             )
@@ -910,6 +912,5 @@ class TrendPage(QWidget):
             self.peer = None
         self.graph.cursor_moved.disconnect(self.hover)
         self.graph.clear_pointer()
-        self.graph.reset_plot()
         self.curves.clear()
         self.plots.clear()

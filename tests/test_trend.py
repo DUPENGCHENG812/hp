@@ -232,3 +232,27 @@ def test_live_trend_alias_uses_single_ring_and_stale_frame_inserts_one_gap():
     x, values = buffer.display_data("high", float("-inf"))
     assert x.tolist() == [stamp.timestamp(), stamp.timestamp() + 2, later.timestamp()]
     assert list(values[::2]) == [3e6, 4e6] and np.isnan(values[1])
+
+
+def test_live_axis_change_retires_the_old_scene_before_repaint():
+    app = QApplication.instance() or QApplication([])
+    from hp_atp.gui.trend_axes import AxisSpec
+
+    page = trend.TrendPage(str, {"high": ("High", "Pa", float), "low": ("Low", "Pa", float)}, capacity=16)
+    try:
+        page.show()
+        page.buffer.append("high", 100., 6e6)
+        page.buffer.append("low", 100., 3e6)
+        page.draw()
+        app.processEvents()
+        original = page.graph
+        axes = (AxisSpec("pressure", unit="Pa"),)
+        page.set_axis_configuration(axes, {"high": "pressure", "low": "pressure"})
+        page.draw()
+        app.processEvents()
+        assert page.graph is not original
+        assert page.curves["high"].getData()[1].tolist() == [6e6]
+    finally:
+        page.close_worker()
+        page.close()
+        app.processEvents()

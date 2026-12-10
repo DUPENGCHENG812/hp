@@ -248,8 +248,8 @@ class HomePage(QWidget):
         self.right.setStretchFactor(2, 1)
         self.lower.addWidget(self.sections["ph"])
         self.lower.addWidget(control)
-        self.trend.graph.maximize_requested.connect(lambda: self.maximize_region("trend"))
-        self.secondary_trend.graph.maximize_requested.connect(lambda: self.maximize_region("trend_secondary"))
+        self.trend.maximize_requested.connect(lambda: self.maximize_region("trend"))
+        self.secondary_trend.maximize_requested.connect(lambda: self.maximize_region("trend_secondary"))
         self.section_actions = {}
         for key, widget in self.sections.items():
             title = tr("measure" if key == "measurements" else "home_actuators" if key == "actuators" else key)
