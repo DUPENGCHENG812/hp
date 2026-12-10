@@ -182,3 +182,31 @@ def test_csv_batches_reuse_stream_and_preserve_row_order(tmp_path):
     assert stream.closed
     with files.path("alarms").open(encoding="utf-8", newline="") as source:
         assert [row["alarm"] for row in csv.DictReader(source)] == ["first", "second", "third"]
+
+
+def test_csv_finish_is_nonblocking_and_reports_write_failure(tmp_path, monkeypatch):
+    from threading import Event
+
+    entered, release = Event(), Event()
+    files = ExperimentFiles(tmp_path, {"name": "slow failure"})
+    original = files._write
+
+    def slow_failure(name, rows):
+        entered.set()
+        assert release.wait(3)
+        original(name, rows)
+
+    monkeypatch.setattr(files, "_write", slow_failure)
+    path = files.path("alarms")
+    path.unlink()
+    path.mkdir()
+    files.append("alarms", [{"alarm": "high"}])
+    try:
+        assert entered.wait(2)
+        future = files.finish()
+        assert not future.done()
+        assert files.finish() is future
+    finally:
+        release.set()
+    with pytest.raises(OSError, match="Unable to append alarms"):
+        future.result(timeout=2)

@@ -25,6 +25,7 @@ class Recorder:
         self.clock = clock
         self.utcnow = utcnow if utcnow is not None else (lambda: datetime.now(UTC))
         self.files: ExperimentFiles | None = None
+        self.finalizing = None
         self.state = "idle"
         self.mark = 0.0
         self.accumulated = 0.0
@@ -61,7 +62,8 @@ class Recorder:
     ) -> Path:
         if origin == "TEST":
             raise ValueError("recording")
-        if self.files:
+        self.poll_stop()
+        if self.files or self.finalizing:
             raise ValueError("recording")
         if not metadata.get("name", "").strip():
             raise ValueError("name_required")
@@ -108,7 +110,7 @@ class Recorder:
             self.state = "recording"
             logger.info("Experiment resumed")
 
-    def stop(self) -> None:
+    def stop(self, *, background=False) -> None:
         if self.files:
             self._finished_duration = self.duration_since_start
             files = self.files
@@ -117,9 +119,22 @@ class Recorder:
             self.monitor_channels = None
             self.sample_elapsed.clear()
             logger.info("Experiment stopped %s", files.directory.name)
-            files.close()
+            self.finalizing = files.directory, files.finish()
+        self.poll_stop(wait=not background)
+
+    def poll_stop(self, *, wait=False):
+        if self.finalizing:
+            directory, future = self.finalizing
+            if wait or future.done():
+                self.finalizing = None
+                try:
+                    future.result()
+                except OSError as exc:
+                    logger.error("Finalization failed for %s: %s", directory, exc)
+                    raise
 
     def capture_frame(self, session, frame, monitor, control, now, *, stability=None, cycle=None):
+        self.poll_stop()
         if self.files is None:
             return
         with self.files.batch():

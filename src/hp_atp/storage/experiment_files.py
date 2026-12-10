@@ -67,6 +67,7 @@ class ExperimentFiles:
         self._writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="experiment-csv")
         self._pending: deque[Future[None]] = deque()
         self._failure: OSError | None = None
+        self._completion = None
         self._streams = {}
         self.diagnostics = diagnostics
         self._batch = None
@@ -131,9 +132,18 @@ class ExperimentFiles:
         while self._pending and self._pending[0].done():
             self._pending.popleft().result()
 
+    def finish(self):
+        """Queue a close barrier after every accepted batch and return immediately."""
+        if self._completion is None:
+            self._completion = self._writer.submit(self._close_outputs)
+            self._writer.shutdown(wait=False)
+        return self._completion
+
     def close(self) -> None:
+        self.finish().result()
+
+    def _close_outputs(self):
         try:
-            self._writer.shutdown(wait=True)
             self.check_writes()
         finally:
             try:
