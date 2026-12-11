@@ -1,6 +1,5 @@
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 import pytest
 from openpyxl import load_workbook
@@ -8,7 +7,13 @@ from openpyxl import load_workbook
 from hp_atp.storage.archive import Archive, analytics, utc
 from hp_atp.storage.archive_maintenance import backup, import_legacy, rebuild_archive, restore
 from hp_atp.storage.archive_query import (
-    Cancellation, HistoryFilter, aligned_query, export, query_plan, raw_query, trend_query,
+    Cancellation,
+    HistoryFilter,
+    aligned_query,
+    export,
+    query_plan,
+    raw_query,
+    trend_query,
 )
 from hp_atp.storage.archive_writer import DEFAULT_PROJECT, ArchiveWriter
 
@@ -103,3 +108,17 @@ def test_old_csv_retained_and_idempotent(tmp_path):
                          ("measurement_id", "time_basis", "device_at")).fetchall() == [
                              ("measurement:s1", "legacy_snapshot", None),
                          ]
+
+
+def test_incremental_backup_of_sealed_block_before_record_stop(recording, tmp_path):
+    from hp_atp.storage.archive_maintenance import mirror_sealed
+    archive, run_id = recording
+    run = archive.get("runs", run_id)
+    archive.save("runs", {**run, "status": "recording", "end": None})
+    mirror = mirror_sealed(archive, tmp_path / "network-fixture")
+    assert mirror is not None
+    assert mirror_sealed(archive, tmp_path / "network-fixture") is None
+    restored = Archive(restore(mirror, tmp_path / "new-local"))
+    assert restored.get("runs", run_id)["status"] == "backup_checkpoint"
+    assert restored.get("runs", run_id)["end"] == utc(BASE + timedelta(seconds=4))
+    assert len(restored.list("segments", run_id=run_id)) == 2

@@ -6,14 +6,20 @@ import shutil
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from queue import Empty, Full, Queue
 from threading import Event, Thread
 from time import monotonic
 from uuid import uuid4
 
 from hp_atp.storage.archive import (
-    Archive, analytics, csv_writer, sync_directory, utc, write_row, writer_lock,
+    Archive,
+    analytics,
+    csv_writer,
+    sync_directory,
+    utc,
+    write_row,
+    writer_lock,
 )
 
 log = logging.getLogger(__name__)
@@ -42,7 +48,6 @@ class Segment:
         self.checkpoint()
         sync_directory(path.parent)
         self.rows = 0
-        self.sequence = 0
 
     def checkpoint(self):
         self.stream.flush()
@@ -104,7 +109,7 @@ class ArchiveWriter:
 
     def _work(self):
         try:
-            with writer_lock(self.root):
+            with writer_lock(self.root, wait=4):
                 self._write()
         except Exception as exc:
             log.exception("Experiment archive error")
@@ -132,31 +137,35 @@ class ArchiveWriter:
         config = archive.config(run, self.start_at, self.metadata.get("configuration", {}))
         active = {}
         sequence = 0
-        last_sync = monotonic()
+        last_sync = last_arrival = monotonic()
         last_stamp = self.start_at
         conversion = None
 
         def drain_sealed():
+            pending = archive.list("segments", run_id=run["id"], status="pending")
+            if not pending:
+                return
             with analytics() as connection:
-                for segment in archive.list("segments", run_id=run["id"]):
-                    if segment["status"] == "pending":
-                        try:
-                            archive.seal(segment, connection=connection)
-                        except Exception as exc:
-                            archive.save("segments", {**segment, "status": "failed", "error": str(exc)})
-                            raise
+                for segment in pending:
+                    try:
+                        archive.seal(segment, connection=connection)
+                    except Exception as exc:
+                        archive.save("segments", {**segment, "status": "failed", "error": str(exc)})
+                        raise
 
         def write(rows, stamp):
             nonlocal sequence
+            checked = set()
             for row in rows:
                 kind = row["kind"]
-                if row.get("source") == "TEST_INPUT":
+                if row.get("mode", self.mode) != self.mode or row.get("source") == "TEST_INPUT":
                     continue
                 segment = active.get(kind)
-                if segment is None or segment.rotated(stamp, self.setting):
+                if segment is None or kind not in checked and segment.rotated(stamp, self.setting):
                     if segment:
                         segment.pending()
                     segment = active[kind] = Segment(archive, run, kind, stamp)
+                checked.add(kind)
                 sequence += 1
                 segment.append({
                     "project_id": project["id"], "run_id": run["id"], "condition_id": condition["id"],
@@ -176,6 +185,7 @@ class ArchiveWriter:
                 except Empty:
                     action = None
                 if action:
+                    last_arrival = monotonic()
                     last_stamp = max(stamp, last_stamp)
                     if action == "condition":
                         condition = archive.condition(run, stamp, data, previous=condition)
@@ -191,8 +201,13 @@ class ArchiveWriter:
                     else:
                         raise ValueError(action)
                 if monotonic() - last_sync >= 1:
-                    for segment in active.values():
-                        segment.checkpoint()
+                    now = utc(datetime.fromisoformat(last_stamp) + timedelta(seconds=monotonic() - last_arrival))
+                    for kind, segment in tuple(active.items()):
+                        if segment.rotated(now, self.setting):
+                            segment.pending()
+                            del active[kind]
+                        else:
+                            segment.checkpoint()
                     if shutil.disk_usage(archive.root).free < self.setting.reserve:
                         raise OSError("Experimental data disk is below the free-space reserve")
                     if conversion is None:

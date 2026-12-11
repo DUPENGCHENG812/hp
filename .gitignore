@@ -38,6 +38,12 @@ data/
 logs/
 records/
 experiment-data/
+ThermoLab_Data/
+ThermoLab_Backup_*/
+.tmp/
+*.parquet
+*.segment.json
+*.interrupted
 private/
 internal/
 confidential/

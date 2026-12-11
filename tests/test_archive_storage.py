@@ -96,3 +96,46 @@ def test_size_limit_and_bad_destination(tmp_path):
     assert len(archive.list("segments", run_id=run_id)) >= 5
     with pytest.raises(ValueError, match="escapes"):
         archive.path(Path("..", "outside"))
+
+
+def test_bounded_ingest_reports_overflow_and_keeps_enqueued_batch(tmp_path, monkeypatch):
+    from threading import Event
+    release = Event()
+    method = ArchiveWriter._write
+
+    def held(self):
+        assert release.wait(5)
+        method(self)
+
+    monkeypatch.setattr(ArchiveWriter, "_write", held)
+    writer = ArchiveWriter(tmp_path, DEFAULT_PROJECT, {"name": "capacity"}, "SIMULATION", BASE, capacity=1)
+    try:
+        writer.submit("rows", BASE, [event("accepted")])
+        with pytest.raises(OSError, match="queue is full"):
+            writer.submit("rows", BASE, [event("rejected")])
+    finally:
+        release.set()
+    with pytest.raises(OSError, match="queue is full"):
+        writer.finish(BASE + timedelta(seconds=1)).result(10)
+    archive = Archive(tmp_path)
+    assert archive.get("runs", writer.run_id)["status"] == "incomplete"
+    with analytics() as db:
+        path = archive.path(archive.list("segments", run_id=writer.run_id)[0]["parquet"])
+        assert db.execute("SELECT measurement_id FROM read_parquet(?) ORDER BY sequence",
+                          [str(path)]).fetchall() == [("accepted",), ("stop",)]
+
+
+def test_recover_replays_unindexed_change_and_repairs_missing_parquet(tmp_path):
+    from hp_atp.storage.archive import atomic_json
+    from hp_atp.storage.archive_maintenance import recover_archive
+    writer = ArchiveWriter(tmp_path, DEFAULT_PROJECT, {"name": "reconciliation"}, "SIMULATION", BASE)
+    writer.submit("rows", BASE, [event("observation")])
+    run_id = writer.finish(BASE + timedelta(seconds=1)).result(10)
+    archive = Archive(tmp_path)
+    run = archive.get("runs", run_id)
+    atomic_json(archive.path(archive.metadata_path("runs", run)), {**run, "name": "renamed"})
+    segment = archive.list("segments", run_id=run_id)[0]
+    archive.path(segment["parquet"]).unlink()
+    assert recover_archive(tmp_path)
+    assert archive.get("runs", run_id)["name"] == "renamed"
+    assert archive.path(segment["parquet"]).is_file()

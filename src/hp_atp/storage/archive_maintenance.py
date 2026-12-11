@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import shutil
+import sqlite3
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -35,8 +36,18 @@ def copy_verified(source, target, expected=None, *, check=lambda: None):
 
 
 def recover_archive(root):
-    with writer_lock(root):
-        return Archive(root).recover()
+    try:
+        with writer_lock(root):
+            return Archive(root).recover()
+    except sqlite3.DatabaseError as exc:
+        if getattr(exc, "sqlite_errorcode", None) not in {sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB}:
+            raise
+        previous = rebuild_archive(root)
+        with writer_lock(root):
+            archive = Archive(root)
+            messages = [f"SQLite index rebuilt. Original retained in {previous.name}", *archive.recover()]
+            atomic_json(Path(root) / "recovery.json", {"at": utc(), "messages": messages})
+            return messages
 
 
 def rebuild_archive(root, *, check=lambda: None):
@@ -79,8 +90,8 @@ def backup(archive, directory, run_ids=(), *, check=lambda: None, progress=lambd
     destination = directory / f"ThermoLab_Backup_{backup_id}"
     temporary.mkdir()
     atomic_json(temporary / "backup.json", {"created": utc(), "state": "copying"})
-    with TemporaryDirectory(prefix=".backup-catalog-", dir=archive.root) as local:
-        snapshot = Archive(archive.root, database=Path(local) / "catalog.sqlite")
+    with TemporaryDirectory(prefix=".backup-catalog-", dir=directory.parent if archive.read_only else archive.root) as local:
+        snapshot = Archive(local, database=Path(local) / "catalog.sqlite")
         with archive.connect() as original, snapshot.connect() as copied:
             original.backup(copied)
         check()
@@ -135,7 +146,11 @@ def restore(source, directory, *, check=lambda: None):
     stamp = json.loads((source / "backup.json").read_text(encoding="utf-8"))
     if stamp["state"] != "verified":
         raise ValueError("Backup was not completed")
-    restored = backup(Archive(source), directory.parent, tuple(stamp["runs"]), check=check)
+    catalog = (source / stamp.get("catalog", "catalog.sqlite")).resolve()
+    if catalog.parent != source:
+        raise ValueError("Invalid backup catalog location")
+    restored = backup(Archive(source, database=catalog, read_only=True),
+                      directory.parent, tuple(stamp["runs"]), check=check)
     if directory.exists():
         raise FileExistsError(directory)
     publish(restored, directory)
@@ -222,7 +237,7 @@ def import_legacy(archive, source, project_id=DEFAULT_PROJECT, *, timezone=None,
                 check()
     if initial is None:
         raise ValueError("No legacy data rows")
-    # Import is an offline operation; backpressure here is independent from acquisition.
+    # Import runs outside acquisition and takes the writer lease.
     with writer_lock(archive.root):
         metadata["legacy_fingerprint"] = fingerprint
         try:
@@ -265,6 +280,78 @@ def import_legacy(archive, source, project_id=DEFAULT_PROJECT, *, timezone=None,
                              if segment["status"] == "verified")
         if count != verified_count:
             raise OSError("Legacy import row count differs from original")
-        end = utc(datetime.fromisoformat(latest))
+        end = latest
         archive.save("conditions", {**condition, "end": end})
         return archive.finish_run(run, end)
+
+
+def mirror_sealed(archive, directory, *, check=lambda: None, progress=lambda done, total: None):
+    """Incremental backup of sealed blocks, including blocks from a still-running experiment."""
+    target = Path(directory).resolve()
+    if target.is_relative_to(archive.root):
+        raise ValueError("Backup destination needs to be outside the active archive")
+    identity = archive.root / "archive-id.json"
+    if not identity.exists():
+        atomic_json(identity, {"id": uuid4().hex})
+    archive_id = json.loads(identity.read_text(encoding="utf-8"))["id"]
+    if len(archive_id) != 32 or any(char not in "0123456789abcdef" for char in archive_id):
+        raise ValueError("Invalid archive identifier")
+    target /= f"ThermoLab_Backup_auto_{archive_id}"
+    target.mkdir(exist_ok=True, parents=True)
+    manifest = target / "backup.json"
+    with writer_lock(target):
+        previous = json.loads(manifest.read_text(encoding="utf-8")) if manifest.exists() else {}
+        with TemporaryDirectory(prefix=".mirror-catalog-", dir=archive.root) as folder:
+            snapshot = Archive(folder)
+            with archive.connect() as original, snapshot.connect() as copied:
+                original.backup(copied, pages=128, progress=lambda *_: check())
+            segments = snapshot.list("segments", status="verified")
+            if not segments:
+                return None
+            ends = {}
+            for item in segments:
+                identifier = item["run_id"]
+                ends[identifier] = max(ends.get(identifier, item["last_at"]), item["last_at"])
+            with snapshot.connect() as db:
+                db.execute("DELETE FROM segments WHERE status != 'verified'")
+                for table in ("conditions", "configs", "intervals", "results"):
+                    db.execute(f"DELETE FROM {table} WHERE run_id NOT IN (SELECT DISTINCT run_id FROM segments)")
+                db.execute("DELETE FROM runs WHERE id NOT IN (SELECT DISTINCT run_id FROM segments)")
+                db.execute("DELETE FROM projects WHERE id NOT IN (SELECT DISTINCT project_id FROM runs)")
+            for run in snapshot.list("runs"):
+                if run["status"] == "recording":
+                    snapshot.index("runs", {**run, "status": "backup_checkpoint",
+                                            "end": max(run["start"], ends[run["id"]])})
+            rows = {table: snapshot.list(table) for table in
+                    ("projects", "runs", "conditions", "configs", "intervals", "results", "segments")}
+            fingerprint = hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
+            if previous.get("fingerprint") == fingerprint:
+                return None
+            previous_files = previous.get("files", {})
+            mirrored_files = {}
+            for index, segment in enumerate(segments, 1):
+                for path_key, hash_key in (("parquet", "sha256"), ("csv", "csv_sha256")):
+                    original = archive.path(segment[path_key])
+                    if path_key == "csv" and not original.is_file() and not segment.get("csv_bytes"):
+                        continue
+                    output = target / segment[path_key]
+                    expected = segment.get(hash_key) or digest(original)
+                    length = original.stat().st_size
+                    relative = segment[path_key]
+                    mirrored_files[relative] = [expected, length]
+                    if previous_files.get(relative) == [expected, length] and output.is_file():
+                        if output.stat().st_size == length:
+                            continue
+                    temporary = output.with_name(f".{output.name}.{uuid4().hex}.partial")
+                    try:
+                        copy_verified(original, temporary, expected, check=check)
+                        publish(temporary, output)
+                    finally:
+                        temporary.unlink(missing_ok=True)
+                progress(index, len(segments))
+            check()
+            catalog_name = f"catalog-{uuid4().hex}.sqlite"
+            copy_verified(snapshot.database, target / catalog_name, check=check)
+            atomic_json(manifest, {"created": utc(), "state": "verified", "fingerprint": fingerprint,
+                                   "catalog": catalog_name, "runs": sorted(ends), "files": mirrored_files})
+    return target

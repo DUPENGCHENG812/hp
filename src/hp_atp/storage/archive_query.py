@@ -1,6 +1,7 @@
 """Parameterized, indexed history queries and streaming offline exports."""
 
 import csv
+import json
 import os
 from concurrent.futures import CancelledError
 from contextlib import contextmanager
@@ -87,7 +88,6 @@ def query_plan(archive, selection):
     with archive.connect() as db:
         indexed = db.execute("SELECT s.body FROM segments s JOIN runs r ON r.id = s.run_id WHERE "
                              + " AND ".join(filters), arguments).fetchall()
-    import json
     indexed = [json.loads(row[0]) for row in indexed]
     filters, arguments = [], []
     for field, entries in (("condition_id", selection.condition_ids), ("device_id", selection.device_ids),
@@ -111,6 +111,14 @@ def query_plan(archive, selection):
                   if (interval["id"] in selected if selected else interval["id"] not in superseded)]
         filters.append("EXISTS (SELECT 1 FROM stable_intervals i WHERE i.run_id = d.run_id "
                        "AND d.observed_at >= i.start_at AND d.observed_at < i.end_at)")
+    if stable is not None:
+        stable_by_run = {}
+        for interval in stable:
+            stable_by_run.setdefault(interval["run_id"], []).append((interval["start"], interval["end"]))
+        indexed = [entry for entry in indexed if any(
+            entry["last_at"] >= first and entry["first_at"] < last
+            for first, last in stable_by_run.get(entry["run_id"], ())
+        )]
     files = [str(archive.path(entry["parquet"])) for entry in indexed]
     clause = " AND ".join(filters or ["true"])
     return files, clause, arguments, stable
@@ -164,9 +172,10 @@ def aligned_query(db, archive, selection, channels, interval_ms):
     keys = "bucket, project_id, run_id, condition_id, config_id"
     return db.execute(
         f"WITH data AS (SELECT make_timestamp_ms((epoch_ms(observed_at) // ?) * ?) AS bucket, "
-        f"d.* {source} AND kind IN ('raw', 'calculated')) "
+        f"d.* {source} AND kind IN ('raw', 'calculated') AND measurement_id IN " +
+        f"({', '.join('?' for _ in channels)})) "
         f"SELECT {keys}, {', '.join(projections)} FROM data GROUP BY {keys} ORDER BY {keys}",
-        [interval_ms, interval_ms, *source_args, *args],
+        [interval_ms, interval_ms, *source_args, *channels, *args],
     )
 
 
@@ -186,7 +195,7 @@ def trend_query(db, archive, selection, bucket_ms):
                 FROM data
             )
             SELECT run_id, measurement_id, observed_at, value_si, unit_si, valid, reason
-            FROM ranked WHERE low = 1 OR high = 1
+            FROM ranked WHERE kind = 'status' OR low = 1 OR high = 1
             ORDER BY run_id, measurement_id, observed_at, sequence""",
         [bucket_ms, *args],
     )

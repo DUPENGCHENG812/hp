@@ -7,9 +7,11 @@ import math
 import os
 import shutil
 import sqlite3
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
+from tempfile import gettempdir
+from time import monotonic, sleep
 from uuid import UUID, uuid4
 
 import duckdb
@@ -41,6 +43,7 @@ CREATE TABLE IF NOT EXISTS segments (
     kind TEXT NOT NULL, first_at TEXT, last_at TEXT, status TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS segment_range ON segments(run_id, kind, first_at, last_at);
+CREATE INDEX IF NOT EXISTS segment_status ON segments(status, run_id);
 PRAGMA user_version = 1;
 """
 
@@ -88,44 +91,60 @@ def atomic_json(path, data):
 
 
 def analytics():
-    connection = duckdb.connect(config={"threads": 1, "memory_limit": "256MB"})
+    connection = duckdb.connect(config={
+        "threads": 1, "memory_limit": "256MB",
+        "temp_directory": str(Path(gettempdir()) / f"thermolab-duckdb-{uuid4().hex}"),
+        "max_temp_directory_size": "2GB",
+    })
     connection.execute("SET TimeZone = 'UTC'")
     return connection
 
 
 @contextmanager
-def writer_lock(root):
+def writer_lock(root, *, wait=0):
     """OS releases this lease when its owning process exits, including after a crash."""
     root.mkdir(parents=True, exist_ok=True)
     with (root / ".writer.lock").open("a+b") as stream:
         if stream.tell() == 0:
             stream.write(b"0")
             stream.flush()
-        stream.seek(0)
-        if os.name == "nt":
-            import msvcrt
-            msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        deadline = monotonic() + wait
+        while True:
+            stream.seek(0)
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except (BlockingIOError, PermissionError):
+                if monotonic() >= deadline:
+                    raise
+                sleep(.05)
         yield
 
 
 class Archive:
-    def __init__(self, root, *, database=None):
+    def __init__(self, root, *, database=None, read_only=False):
         self.root = Path(root).resolve()
-        self.root.mkdir(parents=True, exist_ok=True)
+        self.read_only = read_only
+        if not read_only:
+            self.root.mkdir(parents=True, exist_ok=True)
         self.database = self.root / "catalog.sqlite" if database is None else database
         with self.connect() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
             if version > 1:
                 raise ValueError(f"Unsupported catalog version {version}")
-            db.execute("PRAGMA journal_mode = WAL")
-            db.executescript(SCHEMA)
+            if not read_only:
+                db.execute("PRAGMA journal_mode = WAL")
+                db.executescript(SCHEMA)
 
     @contextmanager
     def connect(self):
-        db = sqlite3.connect(self.database, timeout=5)
+        database = self.database.as_uri() + "?mode=ro&immutable=1" if self.read_only else self.database
+        db = sqlite3.connect(database, uri=self.read_only, timeout=5)
         try:
             db.execute("PRAGMA foreign_keys = ON")
             with db:
@@ -148,16 +167,15 @@ class Archive:
             raise KeyError(identifier)
         return json.loads(row[0])
 
-    def list(self, table, *, run_id=None, project_id=None):
+    def list(self, table, *, run_id=None, project_id=None, status=None):
         if table not in TABLES:
             raise ValueError(table)
-        query, arguments = f"SELECT body FROM {table}", ()
-        if run_id:
-            query += " WHERE run_id = ?"
-            arguments = (run_id,)
-        elif project_id:
-            query += " WHERE project_id = ?"
-            arguments = (project_id,)
+        filters = {key: value for key, value in
+                   (("run_id", run_id), ("project_id", project_id), ("status", status)) if value}
+        query = f"SELECT body FROM {table}"
+        if filters:
+            query += " WHERE " + " AND ".join(f"{key} = ?" for key in filters)
+        arguments = tuple(filters.values())
         with self.connect() as db:
             return [json.loads(row[0]) for row in db.execute(query, arguments)]
 
@@ -259,7 +277,9 @@ class Archive:
         db = analytics() if owned else connection
         try:
             source = f"read_csv(?, columns={types}, header=true, nullstr='')"
-            summary = "SELECT count(*), min(observed_at), max(observed_at), count(DISTINCT sample_id) FROM "
+            fingerprint = f"bit_xor(hash({', '.join(COLUMNS)}))"
+            summary = ("SELECT count(*), min(observed_at), max(observed_at), count(DISTINCT sample_id), "
+                       + fingerprint + " FROM ")
             before = db.execute(summary + source, [str(spool)]).fetchone()
             if before[0] != before[3]:
                 raise ValueError("Duplicated or missing sample IDs")
@@ -284,14 +304,18 @@ class Archive:
             if owned:
                 db.close()
 
-    def rebuild(self, *, check=lambda: None):
-        """Re-register portable metadata after a move or restoration of the catalog."""
-        for table, pattern in (
+    @staticmethod
+    def manifest_patterns():
+        return (
             ("projects", "projects/*/project.json"),
             ("runs", "projects/*/runs/*/metadata.json"),
             *((key, f"projects/*/runs/*/{key}/*.json") for key in ("conditions", "configs", "intervals", "results")),
             ("segments", "projects/*/runs/*/*/*/*.segment.json"),
-        ):
+        )
+
+    def rebuild(self, *, check=lambda: None):
+        """Re-register portable metadata after a move or restoration of the catalog."""
+        for table, pattern in self.manifest_patterns():
             for path in self.root.glob(pattern):
                 check()
                 item = json.loads(path.read_text(encoding="utf-8"))
@@ -301,13 +325,30 @@ class Archive:
                         item = {**item, "status": "damaged"}
                 self.index(table, item)
 
+    def reconcile(self):
+        """Replay portable manifests after an interrupted file/index transaction."""
+        for table, pattern in self.manifest_patterns():
+            current = {item["id"]: item for item in self.list(table)}
+            for manifest in self.root.glob(pattern):
+                identifier = manifest.stem.split(".", 1)[0]
+                if table in ("projects", "runs"):
+                    identifier = manifest.parent.name
+                indexed = current.get(identifier)
+                if indexed and table == "segments" and indexed["status"] in {"verified", "empty"}:
+                    continue
+                item = json.loads(manifest.read_text(encoding="utf-8"))
+                if indexed != item:
+                    self.index(table, item)
+
     def recover(self):
         """Run under the writer lease, before opening any new CSV spool."""
+        self.reconcile()
         messages = []
-        with analytics() as connection:
-            for segment in self.list("segments"):
-                if segment["status"] not in {"writing", "pending", "failed", "damaged"}:
-                    continue
+        segments = [segment for segment in self.list("segments")
+                    if (segment["status"] in {"writing", "pending", "failed", "damaged"}
+                        or segment["status"] == "verified" and not self.path(segment["parquet"]).is_file())]
+        with (analytics() if segments else nullcontext()) as connection:
+            for segment in segments:
                 spool = self.path(segment["csv"])
                 if not spool.is_file():
                     messages.append(f'{segment["id"]}: staging file missing')
@@ -340,9 +381,14 @@ class Archive:
     def salvage(segment, spool):
         quarantine = spool.with_suffix(".interrupted")
         if not quarantine.exists():
-            shutil.copyfile(spool, quarantine)
-            with quarantine.open("r+b") as copy:
-                os.fsync(copy.fileno())
+            temporary = quarantine.with_name(f".{quarantine.name}.{uuid4().hex}.tmp")
+            try:
+                shutil.copyfile(spool, temporary)
+                with temporary.open("r+b") as copy:
+                    os.fsync(copy.fileno())
+                publish(temporary, quarantine)
+            finally:
+                temporary.unlink(missing_ok=True)
         with spool.open("r+b") as stream:
             end = stream.seek(0, os.SEEK_END)
             while end:
@@ -376,6 +422,9 @@ def write_row(writer, row):
     if row.get("payload") is not None:
         # JSON escapes line breaks so interrupted staging recovery can find complete records.
         row = {**row, "payload": json.dumps(row["payload"], allow_nan=False, default=str, ensure_ascii=False)}
+    for item in row.values():
+        if isinstance(item, str) and ("\n" in item or "\r" in item):
+            raise ValueError("Archive fields with line breaks must be encoded in payload")
     writer.writerow(row)
 
 
