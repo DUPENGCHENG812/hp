@@ -128,3 +128,10 @@ Phase 3 的源码实现与自动化测试主体完成；3G 的交互细化、3H�
 **Windows 工作流成功步骤**：构建源码/离线 ZIP、构建 EXE 安装器、离线开发 ZIP 验证、下载 Phase 2 安装器做升级验收、干净离线安装/启动/升级验证、本地签名更新器验证并截图、标准用户安装验证。产物：`ThermoLab-Windows-x64`（约 217 MB）、`ThermoLab-deployment-screenshots`；`publish` 按设计跳过，未创建 Release。
 
 **条件差异**：压力测试为本机 20 秒、16/32/64/128 测点、REFPROP 未连接；Phase 2D 基准为不同机器/构建/时长，CPU 与延迟不应直接同比，仅作趋势参考。Windows 验收在 GitHub 托管 runner 完成，不在用户现场机器。
+
+## 现场待办与阻塞
+
+1. **授权 REFPROP**：本机无授权物性库，`test_thermodynamics` 的授权用例跳过；P-h/循环指标须在授权环境复验。最短步骤：安装匹配位数的 REFPROP，设置 `RPPREFIX`，运行 `python -m pytest tests/test_thermodynamics.py -q` 与应用内 P-h 检查。
+2. **真实物理显示器**：DPI 检查使用窗口逻辑尺寸与 `QT_SCALE_FACTOR`（DPR 1.0/1.25/1.5），未在三台真实显示器上逐一手动点按。最短步骤：在用户 1366×768、1920×1080、2560×1440 屏幕上以 100%/125%/150% 启动，按 `docs/validation/phase3-dpi-*.json` 相同检查项核对按钮可达性与截断。
+3. **用户现场安装**：Windows 构建与安装/升级/标准用户验证在 GitHub 托管 runner 完成（run 48801520665，构建提交 `b909830`；其后仅脚本/文档提交）。最短步骤：下载 Actions 产物 `ThermoLab-Windows-x64`，在目标 PC 执行 Setup、离线启动、从旧版升级并核对 runtime 数据。
+4. **导出取消路径**：成功导出已由验收脚本验证；取消按钮未做本轮 GUI 点按。最短步骤：大范围导出时按「処理を取消」，确认无残留临时文件且提示取消。
