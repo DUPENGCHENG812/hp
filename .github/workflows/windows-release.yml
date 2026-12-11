@@ -72,6 +72,9 @@ jobs:
         shell: pwsh
         run: |
           .\scripts\test-offline-release.ps1 -OfflineZip "dist/ThermoLab_Offline_v$env:VERSION.zip" -Installer "dist/installer/ThermoLab_Setup_v${env:VERSION}_x64.exe" -BlockNetwork -Scope Installed -ScreenshotDirectory (Join-Path $PWD "dist/deployment-screenshots") -LegacyInstaller $env:LEGACY_SETUP
+      - name: Verify installation under a standard Windows account
+        shell: pwsh
+        run: .\scripts\test-standard-user-install.ps1 -Installer "dist/installer/ThermoLab_Setup_v${env:VERSION}_x64.exe"
       - name: Collect release files
         shell: pwsh
         run: |
