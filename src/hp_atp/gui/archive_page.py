@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QSplitter,
@@ -33,11 +34,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from hp_atp.storage.archive import Archive, atomic_json, utc
+from hp_atp.storage.archive import RETENTION_MODES, Archive, atomic_json, utc
 from hp_atp.storage.archive_analysis import recalculate_formula
 from hp_atp.storage.archive_maintenance import (
     backup,
     import_legacy,
+    mirror_location,
     mirror_sealed,
     rebuild_archive,
     recover_archive,
@@ -51,6 +53,14 @@ from hp_atp.storage.archive_query import (
     portable,
     raw_query,
     trend_query,
+)
+from hp_atp.storage.archive_retention import (
+    backup_state,
+    cleanup_candidates,
+    cleanup_staging,
+    cloud_receipt,
+    onedrive_warning,
+    validate_locations,
 )
 from hp_atp.storage.archive_writer import DEFAULT_PROJECT, Rotation
 
@@ -77,10 +87,22 @@ class ArchivePreferences:
     megabytes: int = 128
     project_id: str = DEFAULT_PROJECT
     apparatus: dict = field(default_factory=dict)
+    retention_mode: str = "full"
+    retention_days: int | None = None
+    backup_minutes: int = 1
+    onedrive: bool = False
 
     def __post_init__(self):
         if not isinstance(self.root, str) or not self.root.strip():
             raise ValueError("保管先を設定してください。")
+        if self.retention_mode not in RETENTION_MODES:
+            raise ValueError("保管モードが不正です。")
+        if self.retention_days is not None and self.retention_days < 1:
+            raise ValueError("保持日数は正数または永久保管を指定してください。")
+        if not 1 <= self.backup_minutes <= 1440:
+            raise ValueError("バックアップ間隔は 1–1440 分です。")
+        if self.backup_automatically and not self.backup_directory:
+            raise ValueError("バックアップ先を指定してください。")
         if self.seconds < 1 or self.megabytes < 1:
             raise ValueError("分割時間とファイルサイズは正数を指定してください。")
 
@@ -164,11 +186,20 @@ def edit_values(parent, title, labels, values=None):
 
 
 class ArchivePage(QWidget):
-    def __init__(self, preferences_path, fallback, runtime):
+    def __init__(self, preferences_path, fallback, runtime, *, legacy_root=None):
         super().__init__()
         self.preferences_path, self.runtime = preferences_path, runtime
         self.preferences = ArchivePreferences.load(preferences_path, fallback)
         self.root = Path(self.preferences.root).expanduser().resolve()
+        self.legacy_root = Path(legacy_root or Path(fallback).parent).resolve()
+        self.location_error = ""
+        try:
+            validate_locations((self.root, self.legacy_root),
+                               self.preferences.backup_directory if self.preferences.onedrive else "")
+        except ValueError as exc:
+            self.location_error = str(exc)
+        self.backup_job = False
+        self.cloud_problem = ""
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="archive-workspace")
         self.work = None
         self.projects = {}
@@ -196,11 +227,12 @@ class ArchivePage(QWidget):
         layout.addWidget(self.tabs)
         self.message = QLabel()
         self.message.setWordWrap(True)
+        self.message.setText(self.location_error)
         layout.addWidget(self.message)
 
         self.timer = QTimer(self, interval=100)
         self.timer.timeout.connect(self.poll)
-        self.backup_timer = QTimer(self, interval=60_000)
+        self.backup_timer = QTimer(self, interval=self.preferences.backup_minutes * 60_000)
         self.backup_timer.timeout.connect(self.auto_backup)
         self.backup_timer.start()
 
@@ -303,10 +335,14 @@ class ArchivePage(QWidget):
         self.storage = QLabel(str(self.root))
         self.storage.setWordWrap(True)
         layout.addWidget(self.storage)
-        self.auto_status = QLabel()
+        self.auto_status = QLabel("バックアップ待ち")
         self.auto_status.setWordWrap(True)
         layout.addWidget(self.auto_status)
         for label, handler in (
+            ("今すぐ封存ブロックをバックアップ", lambda: self.auto_backup(force=True)),
+            ("OneDrive から取得したバックアップを検証", self.verify_cloud),
+            ("OneDrive クライアントの同期エラーを記録", self.note_cloud_problem),
+            ("検証済み暫定 CSV の整理", self.cleanup),
             ("装置・熱交換器・圧力基準の記録設定", self.apparatus),
             ("保管先・分割・自動バックアップ設定", self.settings),
             ("実験の検証済みバックアップを作成", self.make_backup),
@@ -337,6 +373,9 @@ class ArchivePage(QWidget):
             self.refresh()
 
     def launch(self, task, handler=None, *, refresh_after=True, display=True):
+        if self.location_error:
+            self.message.setText(self.location_error)
+            return
         if self.work:
             if display:
                 self.message.setText("別のデータ処理を実行中です。")
@@ -369,6 +408,9 @@ class ArchivePage(QWidget):
             self.message.setText("処理を取り消しました。")
         except Exception as exc:
             self.message.setText(str(exc))
+            if self.backup_job:
+                self.auto_status.setText(f"バックアップ異常 · {exc}")
+        self.backup_job = False
         if refresh_after and self.isVisible():
             self.refresh()
 
@@ -378,6 +420,7 @@ class ArchivePage(QWidget):
 
     def refresh(self):
         project = self.project.currentData()
+        preferences, legacy_root = self.preferences, self.legacy_root
 
         def read(_):
             archive = Archive(self.root)
@@ -388,13 +431,10 @@ class ArchivePage(QWidget):
             sizes, statuses = {}, {}
             for segment in archive.list("segments"):
                 run_id = segment["run_id"]
-                size = segment.get("csv_bytes")
-                if size is None:
-                    spool = archive.path(segment["csv"])
-                    try:
-                        size = spool.stat().st_size
-                    except FileNotFoundError:
-                        size = 0
+                try:
+                    size = archive.path(segment["csv"]).stat().st_size
+                except FileNotFoundError:
+                    size = 0
                 sizes[run_id] = sizes.get(run_id, 0) + segment.get("bytes", 0) + size
                 statuses.setdefault(run_id, set()).add(segment["status"])
             rows = []
@@ -405,7 +445,11 @@ class ArchivePage(QWidget):
                 rows.append((identifier, (run["name"], run["mode"], local_time(run["start"]), f"{duration:,} s",
                                           count.get(identifier, 0), f"{sizes.get(identifier, 0) / 1048576:.1f} MiB",
                                           run["status"], ", ".join(sorted(statuses.get(identifier, set()))) or "—")))
-            return archive.list("projects"), rows, archive.capacity()
+            backup_folder = (mirror_location(archive, preferences.backup_directory)
+                             if preferences.backup_directory else None)
+            return archive.list("projects"), rows, archive.capacity(
+                legacy_root=legacy_root, backup_root=backup_folder, legacy_output=preferences.retention_mode != "parquet",
+            )
 
         def finished(data):
             projects, records, capacity = data
@@ -424,8 +468,11 @@ class ArchivePage(QWidget):
             estimate = f"{remaining:.0f} 時間（終了済み実験から推定）" if remaining else "—"
             free = capacity["free_bytes"]
             alert = " · 空き容量注意" if free < 2 * self.preferences.rotation.reserve else ""
-            self.storage.setText(f"{self.root}\n空き {free / 2**30:.2f} GiB · アーカイブ保管 "
-                                 f"{capacity['archived_bytes'] / 2**20:.1f} MiB · 残り目安 {estimate}{alert}")
+            sizes = " · ".join(f"{label} {capacity[key] / 2**20:.1f} MiB" for label, key in (
+                ("旧 CSV", "legacy_bytes"), ("暫定 CSV", "staging_bytes"), ("Parquet", "parquet_bytes"),
+                ("出力・結果", "export_bytes"), ("バックアップ", "backup_bytes"),
+            ))
+            self.storage.setText(f"{self.root}\n空き {free / 2**30:.2f} GiB · 残り目安 {estimate}{alert}\n{sizes}")
 
         self.launch(read, finished, refresh_after=False, display=False)
 
@@ -667,25 +714,55 @@ class ArchivePage(QWidget):
         self.launch(save, lambda count: self.message.setText(f"{count:,} 行を出力しました。"), refresh_after=False)
 
     def settings(self):
-        values = edit_values(self, "実験データ保管設定", {
-            "root": "ローカル保管先（再起動で反映）", "seconds": "分割秒数", "megabytes": "暫定 CSV 分割 MiB",
-            "backup_directory": "承認済みバックアップ先", "backup_automatically": "自動バックアップ（1 / 0）",
-        }, {**asdict(self.preferences), "backup_automatically": int(self.preferences.backup_automatically)})
-        if not values:
+        dialog = QDialog(self)
+        dialog.setWindowTitle("実験データ保管設定")
+        form = QFormLayout(dialog)
+        old = self.preferences
+        root, destination = QLineEdit(old.root), QLineEdit(old.backup_directory)
+        seconds, megabytes = QLineEdit(str(old.seconds)), QLineEdit(str(old.megabytes))
+        interval = QLineEdit(str(old.backup_minutes))
+        retention = QLineEdit(str(old.retention_days or ""))
+        retention.setPlaceholderText("空欄は永久保管 · 例 1 / 3 / 7")
+        mode = QComboBox()
+        for code, label in (("full", "完全保管"), ("parquet", "Parquet 正式保管"),
+                            ("parquet_csv", "Parquet 正式保管 ＋ 旧 CSV 互換出力")):
+            mode.addItem(label, code)
+        mode.setCurrentIndex(mode.findData(old.retention_mode))
+        enabled, onedrive = QCheckBox(), QCheckBox()
+        enabled.setChecked(old.backup_automatically)
+        onedrive.setChecked(old.onedrive)
+        for label, widget in (
+            ("ローカル保管先（再起動で反映）", root), ("分割秒数", seconds), ("暫定 CSV 分割 MiB", megabytes),
+            ("保管モード", mode), ("暫定 CSV の最低保持日数", retention),
+            ("承認済みバックアップ先", destination), ("OneDrive 同期先として使用", onedrive),
+            ("自動バックアップ", enabled), ("バックアップ間隔（分）", interval),
+        ):
+            form.addRow(label, widget)
+        controls = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        controls.accepted.connect(dialog.accept)
+        controls.rejected.connect(dialog.reject)
+        form.addRow(controls)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         try:
-            root = values.get("root", "").strip()
-            if not root or root.startswith(("//", "\\\\")):
-                raise ValueError("ローカルディスクのフォルダーを指定してください。")
-            options = replace(self.preferences, root=root, backup_directory=values.get("backup_directory", ""),
-                              backup_automatically=values.get("backup_automatically") == "1",
-                              seconds=int(values["seconds"]), megabytes=int(values["megabytes"]))
+            options = replace(old, root=root.text().strip(), backup_directory=destination.text().strip(),
+                              backup_automatically=enabled.isChecked(), onedrive=onedrive.isChecked(),
+                              seconds=int(seconds.text()), megabytes=int(megabytes.text()),
+                              retention_mode=mode.currentData(), backup_minutes=int(interval.text()),
+                              retention_days=int(retention.text()) if retention.text().strip() else None)
+            validate_locations((options.root, self.legacy_root),
+                               options.backup_directory if options.onedrive else "")
+            if options.backup_directory and not Path(options.backup_directory).expanduser().is_dir():
+                raise ValueError("既存のバックアップフォルダーを指定してください。")
+            if (options.rotation, options.retention_mode) != (old.rotation, old.retention_mode):
+                if not self.runtime_action("archive_options", options.project_id, options.rotation, options.retention_mode):
+                    return
             atomic_json(self.preferences_path, asdict(options))
-        except (OSError, ValueError, KeyError) as exc:
+        except (OSError, ValueError) as exc:
             self.message.setText(str(exc))
             return
         self.preferences = options
-        self.runtime_action("archive_options", options.project_id, options.rotation)
+        self.backup_timer.start(options.backup_minutes * 60_000)
         self.message.setText("保存しました。保管先の変更は再起動後に反映されます。")
 
     def apparatus(self):
@@ -710,21 +787,107 @@ class ArchivePage(QWidget):
             return
         destination, accepted = QInputDialog.getText(self, "ローカル復元先", "新規フォルダーのパス")
         if accepted and destination:
+            try:
+                validate_locations((destination,), self.preferences.backup_directory if self.preferences.onedrive else "")
+            except ValueError as exc:
+                self.message.setText(str(exc))
+                return
             self.launch(lambda token: restore(source, destination, check=token.check))
 
     def set_progress(self, done, total):
         self.progress = done, total
 
-    def auto_backup(self):
-        directory = self.preferences.backup_directory
-        if self.work or not directory or not self.preferences.backup_automatically:
+    def auto_backup(self, *, force=False):
+        options = self.preferences
+        directory = options.backup_directory
+        if self.location_error or self.work or not directory or not (options.backup_automatically or force):
+            if force:
+                self.message.setText("バックアップ先と現在の処理状態を確認してください。")
             return
 
         def automatic(token):
-            return mirror_sealed(Archive(self.root), directory, check=token.check, progress=self.set_progress)
+            if not Path(directory).expanduser().is_dir():
+                raise OSError("バックアップ先が利用できません。")
+            archive = Archive(self.root)
+            warning = onedrive_warning() if options.onedrive else ""
+            mirror_sealed(archive, Path(directory).expanduser(), check=token.check, progress=self.set_progress,
+                          recheck=force)
+            state, _ = backup_state(archive, Path(directory).expanduser(), onedrive=options.onedrive)
+            return state, warning
 
-        self.launch(automatic, lambda result: self.auto_status.setText(f"自動バックアップ完了 · {result}") if result else None,
-                    refresh_after=False, display=False)
+        def completed(result):
+            state, warning = result
+            labels = {"pending": "バックアップ待ち（封存ブロックなし）", "local": "ローカルコピー完了",
+                      "cloud_pending": "ローカルコピー完了 · クラウド同期の確認待ち",
+                      "verified": "OneDrive バックアップ検証済み"}
+            details = " / ".join(filter(None, (warning, self.cloud_problem)))
+            self.auto_status.setText(labels[state] + (f" · バックアップ異常 {details}" if details else ""))
+            self.message.clear()
+
+        self.auto_status.setText("バックアップ待ち · 封存ブロックを検査中")
+        self.backup_job = True
+        self.launch(automatic, completed, refresh_after=False, display=False)
+
+    def note_cloud_problem(self):
+        issue, accepted = QInputDialog.getText(self, "OneDrive 同期エラー",
+                                               "クライアントが表示したエラー（空欄で解除）", text=self.cloud_problem)
+        if accepted:
+            self.cloud_problem = issue.strip()
+            self.auto_status.setText(f"バックアップ異常 · {self.cloud_problem}" if self.cloud_problem
+                                     else "クラウド同期の確認待ち")
+
+    def verify_cloud(self):
+        options = self.preferences
+        if not options.onedrive or not options.backup_directory:
+            self.message.setText("OneDrive のバックアップ先を設定してください。")
+            return
+        download = QFileDialog.getExistingDirectory(self, "OneDrive Web から取得したバックアップを選択")
+        if not download:
+            return
+        confirmation = "このフォルダーは OneDrive Web から別のローカルフォルダーに取得したものですか？"
+        if QMessageBox.question(self, "クラウドバックアップの出所を確認", confirmation,
+                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
+            self.launch(lambda token: cloud_receipt(Archive(self.root), options.backup_directory, download,
+                                                   check=token.check),
+                        self.cloud_verified, refresh_after=False)
+
+    def cloud_verified(self, _):
+        self.cloud_problem = ""
+        self.message.clear()
+        self.auto_status.setText("OneDrive バックアップ検証済み")
+
+    def cleanup(self):
+        options = self.preferences
+        if options.retention_mode == "full" or not options.onedrive or not options.retention_days:
+            self.message.setText("Parquet 正式保管・保持日数・OneDrive バックアップを設定してください。")
+            return
+        runtime = self.runtime()
+        if runtime and (runtime.snapshot["record"]["state"] != "idle" or runtime.snapshot["record"]["finalizing"]):
+            self.message.setText("記録と封存の終了後に整理できます。")
+            return
+
+        def review(items):
+            if not items:
+                self.message.setText("整理できる検証済みの暫定 CSV はありません。")
+                return
+            size = sum(item["csv_bytes"] for item in items) / 2**20
+            question = (f"確認済み OneDrive コピーと検証済み Parquet がある暫定 CSV {len(items)} 件"
+                        f"（{size:.1f} MiB）を、このコンピューターから削除しますか？")
+            if QMessageBox.question(self, "暫定 CSV の削除を承認", question,
+                                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                    QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                self.message.setText("整理を取り消しました。")
+                return
+            identifiers = tuple(item["id"] for item in items)
+            self.launch(lambda token: cleanup_staging(Archive(self.root), options.backup_directory,
+                                                       options.retention_days, identifiers,
+                                                       mode=options.retention_mode, authorized=True,
+                                                       check=token.check),
+                        lambda count: self.message.setText(f"暫定 CSV {count} 件を整理しました。"))
+
+        self.launch(lambda _: cleanup_candidates(Archive(self.root), options.backup_directory, options.retention_days,
+                                                  mode=options.retention_mode), review, refresh_after=False)
 
     def legacy(self):
         source = QFileDialog.getExistingDirectory(self, "旧 ThermoLab 実験フォルダー")

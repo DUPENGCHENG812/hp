@@ -222,6 +222,8 @@ class ExperimentPage(QWidget):
         folder = self.history.currentData()
         if self.recorder.files and folder == self.recorder.files.directory:
             raise ValueError("experiment_active")
+        if folder and not (folder / "measurements.csv").is_file() and not (folder / "monitor_data.csv").is_file():
+            raise ValueError("長期データからこの実験を表示・出力してください。")
         return folder
 
     def check_export(self):

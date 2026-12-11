@@ -47,15 +47,15 @@ def export_experiment(source: Path, destination: Path) -> Path:
 class ExperimentFiles:
     _MAX_PENDING_WRITES = 128
 
-    def __init__(self, root: Path, metadata: dict[str, object], *, origin="SIMULATION", monitor=False, diagnostics=None) -> None:
+    def __init__(self, root: Path, metadata: dict[str, object], *, origin="SIMULATION", monitor=False, diagnostics=None, write_csv=True) -> None:
         self.directory = root / f"{origin}_Experiment_{datetime.now(UTC):%Y%m%d_%H%M%S}_{uuid4().hex[:8]}"
         self.directory.mkdir(parents=True, exist_ok=False)
         document = {**metadata, "origin": origin, "created_at": datetime.now(UTC).isoformat(),
                     "schema_version": 2}
         (self.directory / "metadata.json").write_text(
             json.dumps(document, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        self.fields = {**FIELDS, "control_data": CONTROL_FIELDS}
-        if monitor:
+        self.fields = {**FIELDS, "control_data": CONTROL_FIELDS} if write_csv else {}
+        if monitor and write_csv:
             self.fields["monitor_data"] = MONITOR_FIELDS
         for name, fields in self.fields.items():
             with self.path(name).open("x", encoding="utf-8", newline="") as stream:
@@ -91,7 +91,7 @@ class ExperimentFiles:
             self._submit(batch)
 
     def append(self, name: str, rows: list[dict]) -> None:
-        if not rows:
+        if not rows or not self.fields:
             return
         if self._batch is not None:
             self._batch.setdefault(name, []).extend(rows)

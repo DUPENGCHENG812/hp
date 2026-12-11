@@ -27,6 +27,8 @@ class Recorder:
         self.archive_finalizing = None
         self.archive_project = DEFAULT_PROJECT
         self.archive_rotation = Rotation()
+        self.archive_mode = "full"
+        self.archive_location_error = ""
         self.root = root
         self.diagnostics = diagnostics
         self.clock = clock
@@ -70,6 +72,8 @@ class Recorder:
     ) -> Path:
         if origin == "TEST":
             raise ValueError("recording")
+        if self.archive_location_error:
+            raise ValueError(self.archive_location_error)
         self.poll_stop()
         if self.files or self.finalizing or self.archive_finalizing:
             raise ValueError("recording")
@@ -82,19 +86,23 @@ class Recorder:
                 raise ValueError("invalid_charge")
         if monitor_channels is not None and not monitor_channels:
             raise ValueError("monitor_record_empty")
+        mode = self.archive_mode if self.archive_root is not None else "full"
+        write_csv = mode != "parquet"
         self.files = ExperimentFiles(self.root, {
             **metadata,
             "simulation_settings": asdict(session.config),
+            "legacy_csv": write_csv,
             "calculation_settings": calculation_settings,
             **({"monitor_channels": monitor_channels} if monitor_channels is not None else {}),
         }, origin=origin or ("HARDWARE" if monitor_channels is not None else "SIMULATION"), monitor=monitor_channels is not None,
-           diagnostics=self.diagnostics)
+           diagnostics=self.diagnostics, write_csv=write_csv)
         self.monitor_channels = dict(monitor_channels) if monitor_channels is not None else None
         self.mark = self.clock()
         self.window_start = self.utcnow()
         if self.archive_root is not None:
             self.archive = ArchiveCapture(
-                self.archive_root, self.archive_project, {**metadata, "configuration": archive_configuration or {},
+                self.archive_root, self.archive_project, {**metadata, "configuration": archive_configuration or {}, "retention_mode": mode,
+                                    "legacy_folder": self.files.directory.name if write_csv else None,
                                     "condition": {"name": metadata.get("conditions") or "初期条件",
                                                   "charge_kg": metadata.get("charge_kg"), "notes": metadata.get("notes")}},
                 origin or ("HARDWARE" if monitor_channels is not None else "SIMULATION"),
@@ -173,7 +181,7 @@ class Recorder:
 
     def capture_frame(self, session, frame, monitor, control, now, *, stability=None, cycle=None):
         self.poll_stop()
-        if self.files is None:
+        if self.files is None or not self.files.fields:
             return
         with self.files.batch():
             derived = {key: frame[key] for key in AIRFLOW_CHANNELS.values() if key in frame}
@@ -191,7 +199,7 @@ class Recorder:
                 self.capture_calculated(cycle)
 
     def capture(self, session: SimulationSession, derived=None) -> None:
-        if self.files is None or self.monitor_channels is not None:
+        if self.files is None or not self.files.fields or self.monitor_channels is not None:
             return
         self.files.check_writes()
         if self.state != "recording":

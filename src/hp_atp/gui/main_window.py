@@ -326,6 +326,8 @@ class MainWindow(QMainWindow):
                                   lambda key: labels.get(key, key))
         self.recorder.archive_root = self.archive_page.root
         self.recorder.archive_rotation = self.archive_page.preferences.rotation
+        self.recorder.archive_mode = self.archive_page.preferences.retention_mode
+        self.recorder.archive_location_error = self.archive_page.location_error
         self.recorder.archive_project = self.archive_page.preferences.project_id
         model.recording_apparatus = self.archive_page.preferences.apparatus
         model.recording_build = build_identity()

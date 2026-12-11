@@ -36,6 +36,33 @@ def copy_verified(source, target, expected=None, *, check=lambda: None):
     return checksum.hexdigest()
 
 
+def shared_disk_guard(archive, destination, check):
+    """Throttle backup copies before touching the recorder's disk reserve."""
+    reserve = Rotation().reserve + 2 * Rotation().bytes
+    shared = not archive.read_only and archive.root.stat().st_dev == destination.stat().st_dev
+    if not shared:
+        return check
+
+    def guarded():
+        check()
+        if shutil.disk_usage(destination).free <= reserve:
+            raise OSError("Backup suspended to preserve free space for local recording")
+
+    return guarded
+
+
+def retention_record(archive, segment):
+    relative = f"retention/{segment['id']}.json"
+    path = archive.path(relative)
+    if path.is_file():
+        record = json.loads(path.read_text(encoding="utf-8"))
+        if (record.get("csv_sha256"), record.get("parquet_sha256")) == (
+            segment.get("csv_sha256"), segment.get("sha256"),
+        ):
+            return relative
+    return None
+
+
 def recover_archive(root):
     try:
         with writer_lock(root):
@@ -86,6 +113,8 @@ def backup(archive, directory, run_ids=(), *, check=lambda: None, progress=lambd
     if directory.is_relative_to(archive.root):
         raise ValueError("Backup destination needs to be outside the active archive")
     directory.mkdir(exist_ok=True, parents=True)
+    check = shared_disk_guard(archive, directory, check)
+    check()
     backup_id = uuid4().hex
     temporary = directory / f".backup-{backup_id}.partial"
     destination = directory / f"ThermoLab_Backup_{backup_id}"
@@ -94,7 +123,7 @@ def backup(archive, directory, run_ids=(), *, check=lambda: None, progress=lambd
     with TemporaryDirectory(prefix=".backup-catalog-", dir=directory.parent if archive.read_only else archive.root) as local:
         snapshot = Archive(local, database=Path(local) / "catalog.sqlite")
         with archive.connect() as original, snapshot.connect() as copied:
-            original.backup(copied)
+            original.backup(copied, pages=128, progress=lambda *_: check())
         check()
         with snapshot.connect() as db:
             finished = [json.loads(row[0]) for row in db.execute("SELECT body FROM runs")]
@@ -124,6 +153,11 @@ def backup(archive, directory, run_ids=(), *, check=lambda: None, progress=lambd
                 if archive.path(item["csv"]).is_file():
                     copy_verified(archive.path(item["csv"]), temporary / item["csv"], item.get("csv_sha256"),
                                   check=check)
+                elif item["status"] == "verified" and item.get("csv_bytes"):
+                    relative = retention_record(archive, item)
+                    if relative is None:
+                        raise OSError(f"Missing original staging CSV: {item['id']}")
+                    copy_verified(archive.path(relative), temporary / relative, check=check)
                 file_count += 1
                 progress(file_count, len(segments))
         for run in snapshot.list("runs"):
@@ -153,6 +187,8 @@ def restore(source, directory, *, check=lambda: None):
     catalog = (source / stamp.get("catalog", "catalog.sqlite")).resolve()
     if catalog.parent != source:
         raise ValueError("Invalid backup catalog location")
+    if stamp.get("catalog_sha256"):
+        verify_backup_files(source, stamp, check=check)
     restored = backup(Archive(source, database=catalog, read_only=True),
                       directory.parent, tuple(stamp["runs"]), check=check)
     if directory.exists():
@@ -160,6 +196,41 @@ def restore(source, directory, *, check=lambda: None):
     publish(restored, directory)
     return directory
 
+
+
+def verify_backup_files(source, manifest, *, check=lambda: None):
+    """Verify actual bytes, including an independently downloaded cloud copy."""
+    source = Path(source).resolve()
+    catalog = manifest["catalog"]
+    if Path(catalog).name != catalog:
+        raise ValueError("Invalid backup catalog location")
+    signatures = {**manifest["files"], catalog: (manifest["catalog_sha256"], None)}
+    for name, (expected, size) in signatures.items():
+        check()
+        path = (source / name).resolve()
+        if not path.is_relative_to(source) or path == source:
+            raise ValueError("Invalid backup file location")
+        if (size is not None and path.stat().st_size != size
+                or digest(path) != expected):
+            raise OSError(f"Backup checksum mismatch for {name}")
+    snapshot = Archive(source, database=source / catalog, read_only=True)
+    with snapshot.connect() as db:
+        if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok" or db.execute("PRAGMA foreign_key_check").fetchone():
+            raise OSError("Invalid backup catalog")
+    if {run["id"] for run in snapshot.list("runs")} != set(manifest["runs"]):
+        raise OSError("Backup manifest and catalog cover different experiments")
+    for segment in snapshot.list("segments", status="verified"):
+        recorded = manifest["files"].get(segment["parquet"])
+        if not recorded or recorded[0] != segment["sha256"]:
+            raise OSError(f"Parquet backup is not indexed in the manifest: {segment['id']}")
+        recorded = manifest["files"].get(segment["csv"])
+        if recorded and segment.get("csv_sha256") and recorded[0] != segment["csv_sha256"]:
+            raise OSError(f"CSV backup does not match the catalog: {segment['id']}")
+        if not recorded and segment.get("csv_bytes"):
+            authorization = retention_record(snapshot, segment)
+            if authorization is None or authorization not in manifest["files"]:
+                raise OSError(f"Backup is missing the original staging CSV: {segment['id']}")
+    return snapshot
 
 def legacy_stamp(value, timezone=None):
     if not value:
@@ -333,19 +404,35 @@ def result_file(item):
     return None
 
 
-def mirror_sealed(archive, directory, *, check=lambda: None, progress=lambda done, total: None):
-    """Incremental backup of sealed blocks, including blocks from a still-running experiment."""
-    target = Path(directory).resolve()
-    if target.is_relative_to(archive.root):
-        raise ValueError("Backup destination needs to be outside the active archive")
+def mirror_location(archive, directory):
+    target = Path(directory).expanduser().resolve()
+    if target.is_relative_to(archive.root) or archive.root.is_relative_to(target):
+        raise ValueError("Backup destination must be separate from the active archive")
     identity = archive.root / "archive-id.json"
     if not identity.exists():
         atomic_json(identity, {"id": uuid4().hex})
     archive_id = json.loads(identity.read_text(encoding="utf-8"))["id"]
     if len(archive_id) != 32 or any(char not in "0123456789abcdef" for char in archive_id):
         raise ValueError("Invalid archive identifier")
-    target /= f"ThermoLab_Backup_auto_{archive_id}"
+    return target / f"ThermoLab_Backup_auto_{archive_id}"
+
+
+def mirror_file(source, output, expected, check):
+    temporary = output.with_name(f".{output.name}.{uuid4().hex}.partial")
+    try:
+        checksum = copy_verified(source, temporary, expected, check=check)
+        publish(temporary, output)
+        return checksum
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def mirror_sealed(archive, directory, *, check=lambda: None, progress=lambda done, total: None, recheck=False):
+    """Incremental backup of sealed blocks, including blocks from a still-running experiment."""
+    target = mirror_location(archive, directory)
     target.mkdir(exist_ok=True, parents=True)
+    check = shared_disk_guard(archive, target, check)
+    check()
     manifest = target / "backup.json"
     with writer_lock(target):
         previous = json.loads(manifest.read_text(encoding="utf-8")) if manifest.exists() else {}
@@ -373,51 +460,63 @@ def mirror_sealed(archive, directory, *, check=lambda: None, progress=lambda don
             rows = {table: snapshot.list(table) for table in
                     ("projects", "runs", "conditions", "configs", "intervals", "results", "segments")}
             fingerprint = hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
-            if previous.get("fingerprint") == fingerprint:
+            if (not recheck and previous.get("fingerprint") == fingerprint and previous.get("catalog_sha256")
+                    and (target / previous["catalog"]).is_file()
+                    and all((target / name).is_file() and (target / name).stat().st_size == size
+                            for name, (_, size) in previous.get("files", {}).items())):
                 return None
             previous_files = previous.get("files", {})
             mirrored_files = {}
+
+            def include(relative, source, expected):
+                check()
+                output = target / relative
+                length = source.stat().st_size
+                signature = [expected, length]
+                mirrored_files[relative] = signature
+                if (previous_files.get(relative) == signature and output.is_file()
+                        and output.stat().st_size == length and (not recheck or digest(output) == expected)):
+                    return
+                mirror_file(source, output, expected, check)
+
             for index, segment in enumerate(segments, 1):
                 for path_key, hash_key in (("parquet", "sha256"), ("csv", "csv_sha256")):
-                    original = archive.path(segment[path_key])
-                    if path_key == "csv" and not original.is_file() and not segment.get("csv_bytes"):
-                        continue
-                    output = target / segment[path_key]
-                    expected = segment.get(hash_key) or digest(original)
-                    length = original.stat().st_size
                     relative = segment[path_key]
-                    mirrored_files[relative] = [expected, length]
-                    if previous_files.get(relative) == [expected, length] and output.is_file():
-                        if output.stat().st_size == length:
+                    original = archive.path(relative)
+                    expected = segment.get(hash_key)
+                    if path_key == "csv" and not original.is_file():
+                        if not segment.get("csv_bytes"):
                             continue
-                    temporary = output.with_name(f".{output.name}.{uuid4().hex}.partial")
-                    try:
-                        copy_verified(original, temporary, expected, check=check)
-                        publish(temporary, output)
-                    finally:
-                        temporary.unlink(missing_ok=True)
+                        signature = previous_files.get(relative)
+                        copy = target / relative
+                        if (signature and signature[0] == expected and copy.is_file()
+                                and copy.stat().st_size == signature[1] and (not recheck or digest(copy) == expected)):
+                            mirrored_files[relative] = signature
+                            continue
+                        authorization = retention_record(archive, segment)
+                        if authorization:
+                            journal = archive.path(authorization)
+                            include(authorization, journal, digest(journal))
+                            continue
+                        raise OSError(f"Missing original staging CSV: {segment['id']}")
+                    include(relative, original, expected or digest(original))
                 progress(index, len(segments))
             for result in rows["results"]:
                 artifact = result_file(result)
-                if not artifact:
-                    continue
-                relative, expected = artifact
-                source = archive.path(relative)
-                output = target / relative
-                signature = [expected, source.stat().st_size]
-                mirrored_files[relative] = signature
-                if previous_files.get(relative) == signature and output.is_file():
-                    if output.stat().st_size == signature[1]:
-                        continue
-                temporary = output.with_name(f".{output.name}.{uuid4().hex}.partial")
-                try:
-                    copy_verified(source, temporary, expected, check=check)
-                    publish(temporary, output)
-                finally:
-                    temporary.unlink(missing_ok=True)
+                if artifact:
+                    relative, expected = artifact
+                    include(relative, archive.path(relative), expected)
+            if (recheck and previous_files == mirrored_files and previous.get("fingerprint") == fingerprint
+                    and previous.get("catalog_sha256") and (target / previous["catalog"]).is_file()
+                    and digest(target / previous["catalog"]) == previous["catalog_sha256"]):
+                return None
             check()
             catalog_name = f"catalog-{uuid4().hex}.sqlite"
-            copy_verified(snapshot.database, target / catalog_name, check=check)
+            with snapshot.connect() as connection:
+                if connection.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                    raise OSError("Backup catalog integrity check failed")
+            checksum = mirror_file(snapshot.database, target / catalog_name, None, check)
             atomic_json(manifest, {"created": utc(), "state": "verified", "fingerprint": fingerprint,
-                                   "catalog": catalog_name, "runs": sorted(ends), "files": mirrored_files})
+                                   "catalog": catalog_name, "catalog_sha256": checksum,
+                                   "runs": sorted(ends), "files": mirrored_files})
     return target

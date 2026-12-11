@@ -48,6 +48,21 @@ PRAGMA user_version = 1;
 """
 
 
+# Keep the legacy export knob independent from the archival and retention rules.
+RETENTION_MODES = {"full", "parquet", "parquet_csv"}
+
+
+def archive_summary(db, relation, path):
+    fingerprint = f"bit_xor(hash({', '.join(COLUMNS)}))"
+    return db.execute("SELECT count(*), min(observed_at), max(observed_at), count(DISTINCT sample_id), "
+                      + fingerprint + " FROM " + relation, [str(path)]).fetchone()
+
+
+def csv_relation():
+    types = "{" + ", ".join(f"'{col}': '{typ}'" for col, typ in COLUMNS.items()) + "}"
+    return f"read_csv(?, columns={types}, header=true, nullstr='')"
+
+
 def utc(value=None):
     if value is None:
         value = datetime.now(UTC)
@@ -277,15 +292,11 @@ class Archive:
         spool = self.path(segment["csv"])
         output = self.path(segment["parquet"])
         partial = output.with_suffix(".part")
-        types = "{" + ", ".join(f"'{col}': '{typ}'" for col, typ in COLUMNS.items()) + "}"
         owned = connection is None
         db = analytics() if owned else connection
         try:
-            source = f"read_csv(?, columns={types}, header=true, nullstr='')"
-            fingerprint = f"bit_xor(hash({', '.join(COLUMNS)}))"
-            summary = ("SELECT count(*), min(observed_at), max(observed_at), count(DISTINCT sample_id), "
-                       + fingerprint + " FROM ")
-            before = db.execute(summary + source, [str(spool)]).fetchone()
+            source = csv_relation()
+            before = archive_summary(db, source, spool)
             if before[0] != before[3]:
                 raise ValueError("Duplicated or missing sample IDs")
             if before[0] == 0:
@@ -294,7 +305,7 @@ class Archive:
                 raise ValueError("CSV row count differs from the writer checkpoint")
             db.execute(f"COPY (SELECT * FROM {source}) TO ? (FORMAT PARQUET, COMPRESSION ZSTD)",
                        [str(partial), str(spool)])
-            after = db.execute(summary + "read_parquet(?)", [str(partial)]).fetchone()
+            after = archive_summary(db, "read_parquet(?)", partial)
             if before != after:
                 raise ValueError("Parquet integrity verification failed")
             with partial.open("r+b") as stream:
@@ -302,7 +313,7 @@ class Archive:
             publish(partial, output)
             return self.save("segments", {**segment, "status": "verified", "rows": after[0],
                                            "first_at": utc(after[1].replace(tzinfo=UTC)), "last_at": utc(after[2].replace(tzinfo=UTC)),
-                                           "sha256": digest(output), "bytes": output.stat().st_size,
+                                           "sha256": digest(output), "bytes": output.stat().st_size, "sealed_at": utc(),
                                            "csv_bytes": spool.stat().st_size, "csv_sha256": digest(spool)})
         finally:
             partial.unlink(missing_ok=True)
@@ -416,15 +427,46 @@ class Archive:
                 end -= length
         raise ValueError(f'Segment {segment["id"]} has no complete records')
 
-    def capacity(self):
+    def capacity(self, *, legacy_root=None, backup_root=None, legacy_output=True):
+        def size(file):
+            try:
+                return file.stat().st_size if file.is_file() else 0
+            except FileNotFoundError:
+                return 0
+
+        def total(files):
+            return sum(size(file) for file in files)
+
         free = shutil.disk_usage(self.root).free
-        segments = [segment for segment in self.list("segments") if segment["status"] == "verified"]
-        used = sum(segment["bytes"] + segment["csv_bytes"] for segment in segments)
+        segments = self.list("segments")
+        staging = sum(size(self.path(segment["csv"])) for segment in segments)
+        # Preserve interrupted raw tails in the capacity plan.
+        staging += total((self.root / "staging").glob("*/*.interrupted"))
+        parquet = sum(size(self.path(segment["parquet"])) for segment in segments)
+        exports = (total((self.root / "projects").glob("*/exports/**/*"))
+                   + total((self.root / "projects").glob("*/runs/*/results/*.parquet")))
+        legacy = total(Path(legacy_root).glob("*_Experiment_*/*.csv")) if legacy_root else 0
+        backup = 0
+        same_disk = False
+        if backup_root:
+            backup_root = Path(backup_root)
+            if backup_root.is_dir() and not backup_root.is_relative_to(self.root):
+                backup = total(backup_root.rglob("*"))
+                same_disk = backup_root.stat().st_dev == self.root.stat().st_dev
+        runs = self.list("runs")
         seconds = sum(max(0, (datetime.fromisoformat(run["end"]) -
                               datetime.fromisoformat(run["start"])).total_seconds())
-                      for run in self.list("runs") if run["end"])
-        rate = used / seconds if seconds and used else None
-        return {"archived_bytes": used, "free_bytes": free, "remaining_hours": free / rate / 3600 if rate else None}
+                      for run in runs if run["end"])
+        produced_csv = sum(segment.get("csv_bytes", 0) for segment in segments
+                           if segment["status"] == "verified")
+        per_recording_volume = max(staging, produced_csv) + parquet + exports + (legacy if legacy_output else 0)
+        if same_disk:
+            per_recording_volume += backup
+        rate = per_recording_volume / seconds if seconds and per_recording_volume else None
+        return {"archived_bytes": staging + parquet, "staging_bytes": staging, "parquet_bytes": parquet,
+                "legacy_bytes": legacy, "export_bytes": exports, "backup_bytes": backup,
+                "backup_shares_disk": same_disk, "free_bytes": free,
+                "remaining_hours": free / rate / 3600 if rate else None}
 
 
 def write_row(writer, row):
