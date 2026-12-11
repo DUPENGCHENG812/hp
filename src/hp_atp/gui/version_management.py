@@ -54,6 +54,9 @@ class VersionManagement(QWidget):
             field = QLabel(str(value) if value is not None else "—")
             field.setWordWrap(True)
             self.form.addRow(label, field)
+        self.archive_directory = QLabel()
+        self.archive_directory.setWordWrap(True)
+        self.form.addRow("長期データ保存先", self.archive_directory)
         self.status = QLabel()
         self.status.setWordWrap(True)
         self.previous = QLabel()
@@ -65,7 +68,7 @@ class VersionManagement(QWidget):
         self.verify = self.button("互換性チェック", self.validate)
         self.update = self.button("更新を実行", lambda: self.maintain("update"))
         self.rollback = self.button("以前のバージョンに戻す", lambda: self.maintain("rollback"))
-        self.button("データフォルダーを開く", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.data))))
+        self.button("データフォルダーを開く", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.window.archive_page.root))))
         self.button("設定をバックアップ", self.backup)
         self.button("更新履歴", self.history)
         self.form.addRow(self.message)
@@ -117,6 +120,7 @@ class VersionManagement(QWidget):
     def refresh(self):
         if not self.isVisible():
             return
+        self.archive_directory.setText(str(self.window.archive_page.root))
         if self.verification is not None and self.verification.done():
             try:
                 self.checked = self.verification.result()

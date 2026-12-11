@@ -31,7 +31,7 @@ from hp_atp.core.control_inputs import control_values
 from hp_atp.core.control_runtime import advance_controller
 from hp_atp.core.diagnostics import Diagnostics
 from hp_atp.gui.diagnostics import DiagnosticsPanel
-from hp_atp.core.paths import RuntimePaths, installed_user_root
+from hp_atp.core.paths import RuntimePaths, installed_user_root, lifecycle_log, runtime_location
 from hp_atp.communication.mock_client import MockClient
 from hp_atp.gui.automatic_settings import AutomaticSettingsDialog
 from hp_atp.core.protection import REQUIRED_UNITS, circuit_protection, execute_protection_stop
@@ -147,7 +147,8 @@ class MainWindow(QMainWindow):
         self.status_data = StatusPresenter(self.tr_key, self.startup_checks)
         self.control_data = ControlPresenter(self.tr_key)
         self.diagnostics = Diagnostics()
-        self.recorder = Recorder(Path(settings.data_directory), diagnostics=self.diagnostics)
+        data_directory = runtime_location(settings.data_directory)
+        self.recorder = Recorder(data_directory, diagnostics=self.diagnostics)
         try:
             temperature_channels = {key for key, channel in self.channels.items() if channel.unit_si == "K"}
             properties = PropertyConfig.load(property_path, temperature_channels)
@@ -163,7 +164,7 @@ class MainWindow(QMainWindow):
         manager = config_manager if config_manager is not None else ConfigManager(self.paths.settings)
         self.language_settings = LanguageSettings(self.tr_key, manager, settings.language)
         self.diagnostic_panel = DiagnosticsPanel(self.tr_key, self.diagnostics, self.diagnostic_status, self.device_diagnostics)
-        self.version_management = VersionManagement(self, manager.path.parent, Path(settings.data_directory))
+        self.version_management = VersionManagement(self, manager.path.parent, data_directory)
         self.settings_hub = SettingsHub(
             self.tr_key, self.language_settings, StorageSettings(self.tr_key, manager, settings), self.settings_page,
             self.open_connection_settings, self.open_circuit_library, self.startup_checks, self.open_analysis_settings,
@@ -239,7 +240,7 @@ class MainWindow(QMainWindow):
                                      ("record_stop", "monitor_record_stop", "record_stop", self.stop_home_recording),
                                  ),
                              })
-        self.logs = LogsPage(self.tr_key, Path(settings.logging.directory) / "hp-atp.log")
+        self.logs = LogsPage(self.tr_key, lifecycle_log(settings.logging.directory))
         self.setWindowTitle(APP_NAME)
         self.setMinimumSize(800, 440)
         available = self.screen().availableGeometry()

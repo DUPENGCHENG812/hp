@@ -6,13 +6,14 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from hp_atp.core.config_manager import LogSettings
+from hp_atp.core.paths import lifecycle_log
 
 
 def create_log_handler(settings: LogSettings, base_directory: Path) -> RotatingFileHandler:
-    directory = base_directory / settings.directory
-    directory.mkdir(parents=True, exist_ok=True)
+    path = lifecycle_log(settings.directory, base_directory)
+    path.parent.mkdir(parents=True, exist_ok=True)
     handler = RotatingFileHandler(
-        directory / "hp-atp.log",
+        path,
         maxBytes=settings.max_bytes,
         backupCount=settings.backup_count,
         encoding="utf-8",

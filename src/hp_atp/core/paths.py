@@ -34,3 +34,12 @@ def installed_user_root() -> Path:
     import os
 
     return Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "ThermLab"
+
+
+def runtime_location(directory: str, base: Path = Path(".")) -> Path:
+    """Resolve relative settings under the session root and keep absolute settings."""
+    return base / Path(directory)
+
+
+def lifecycle_log(directory: str, base: Path = Path(".")) -> Path:
+    return runtime_location(directory, base) / "hp-atp.log"

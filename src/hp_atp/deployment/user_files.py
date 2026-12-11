@@ -9,6 +9,7 @@ from tempfile import mkdtemp
 from uuid import uuid4
 
 from hp_atp.core.config_manager import ConfigManager
+from hp_atp.core.paths import runtime_location
 
 
 def backup_configuration(runtime, backup_root):
@@ -34,11 +35,14 @@ def import_runtime(source, destination):
     source = source.resolve(strict=True)
     if destination.exists():
         raise ValueError("Installed runtime already exists. Import requires an unused installation.")
-    if not (source / "settings.json").is_file():
-        raise ValueError("Select the legacy runtime directory containing settings.json")
+    if destination.resolve().is_relative_to(source):
+        raise ValueError("Installed runtime must be outside the source runtime")
     original = source / "settings.json"
+    if not source.is_dir() or (source.name.casefold() != "runtime" and not original.is_file()):
+        raise ValueError("Select the legacy runtime directory")
     settings = ConfigManager(original).load()
-    source_schema = json.loads(original.read_text(encoding="utf-8"))["schema_version"]
+    source_schema = (json.loads(original.read_text(encoding="utf-8"))["schema_version"]
+                     if original.is_file() else settings.schema_version)
     if any(item.is_symlink() or item.is_junction() for item in source.rglob("*")):
         raise ValueError("Legacy runtime contains a symbolic link or junction")
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -66,7 +70,7 @@ def check_user_schema(root, build):
     if archive_preferences.exists():
         archive_root = Path(json.loads(archive_preferences.read_text(encoding="utf-8"))["root"]).expanduser()
     else:
-        archive_root = Path(settings.data_directory) / "ThermoLab_Data"
+        archive_root = runtime_location(settings.data_directory) / "ThermoLab_Data"
     catalog = (root / archive_root / "catalog.sqlite").resolve()
     if catalog.exists():
         with closing(sqlite3.connect(catalog.as_uri() + "?mode=ro", uri=True)) as database:
