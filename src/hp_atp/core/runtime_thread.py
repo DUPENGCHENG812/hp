@@ -19,6 +19,7 @@ class RuntimeThread:
         self._urgent = None
         self._emergency = False
         self._closing = False
+        self._maintenance = False
         self._snapshot = model.snapshot()
         self._thread = Thread(target=self._run, name="experiment-runtime", daemon=True)
         self._thread.start()
@@ -31,7 +32,7 @@ class RuntimeThread:
     def submit(self, operation, *args, **kwargs):
         with self._condition:
             queue = self._controls if operation in ("setpoint", "control_action", "switch") else self._requests
-            if self._closing or self._emergency or self._urgent or len(queue) >= self.capacity:
+            if self._closing or self._maintenance or self._emergency or self._urgent or len(queue) >= self.capacity:
                 raise ValueError("runtime_busy")
             future = Future()
             queue.append((future, operation, args, kwargs))
@@ -47,6 +48,14 @@ class RuntimeThread:
         except (TimeoutError, CancelledError) as exc:
             future.cancel()
             raise ValueError("runtime_busy") from exc
+
+    def reserve_maintenance(self):
+        self.invoke("maintenance_check", reserve=True)
+
+    def release_maintenance(self):
+        with self._condition:
+            self._maintenance = False
+            self._condition.notify()
 
     def stop_now(self, operation, *, emergency=False):
         with self._condition:
@@ -98,6 +107,9 @@ class RuntimeThread:
                     if self._closing:
                         break
                     urgent, self._urgent = self._urgent, None
+                    if self._maintenance and not urgent:
+                        self._condition.wait()
+                        continue
                     tick = monotonic() >= deadline
                     queue = self._controls or self._requests
                     request = queue.popleft() if not urgent and not tick and queue else None
@@ -115,7 +127,14 @@ class RuntimeThread:
                     future, operation, args, kwargs = request
                     if future.set_running_or_notify_cancel():
                         try:
-                            value = getattr(self.model, operation)(*args, **kwargs)
+                            if operation == "maintenance_check":
+                                with self._condition:
+                                    if self._controls or self._requests or self._urgent or self._emergency:
+                                        raise ValueError("保留中の実行要求があります。")
+                                    value = self.model.maintenance_check()
+                                    self._maintenance = kwargs.get("reserve", False)
+                            else:
+                                value = getattr(self.model, operation)(*args, **kwargs)
                             self._publish()
                         except Exception as exc:
                             future.set_exception(exc)

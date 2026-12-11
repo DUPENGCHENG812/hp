@@ -37,6 +37,7 @@ class ExperimentRuntime:
         self.stability = StabilityMonitor(stability)
         self.mode = RunModeManager()
         self.previous_mode = RunMode.SIMULATION
+        self.hardware_observed = False
         self.control_mode = "manual"
         self.automatic = self.test_automatic = None
         self.test = self.test_id = None
@@ -88,6 +89,7 @@ class ExperimentRuntime:
         mode = RunMode(mode)
         if mode == self.mode.mode:
             return
+        self.hardware_observed |= mode == RunMode.HARDWARE
         self.previous_mode = self.mode.mode
         self.mode.switch(mode, stop_recording=self.recorder_stop,
                          disconnect=self.disconnect, clear=self.clear)
@@ -517,6 +519,25 @@ class ExperimentRuntime:
         log.exception("Experiment runtime step failed", exc_info=error)
         if self.mode.mode == RunMode.SIMULATION and self.session.state in ACTIVE:
             self.session.protection_stop("control_exception")
+
+    def maintenance_check(self):
+        session, recorder = self.session, self.recorder
+        if self.hardware_observed or self.mode.mode != RunMode.SIMULATION or self.logger_paused:
+            raise ValueError("実機の安全状態を確認できません。")
+        if session.state not in (SystemState.DISCONNECTED, SystemState.IDLE):
+            raise ValueError("実験または保護処理が継続中です。")
+        if self.automatic and self.automatic.state != "Standby":
+            raise ValueError("自動制御が停止していません。")
+        if session.active or session.queue:
+            raise ValueError("未完了の制御指令があります。")
+        feedback = session.feedback
+        if any(not session.arbiter.valid_feedback(key, feedback.get(key)) or feedback[key] != 0
+               for key in session.config.actuators):
+            raise ValueError("アクチュエーターの停止を確認できません。")
+        if recorder.state != "idle" or recorder.files or recorder.archive or recorder.finalizing or recorder.archive_finalizing:
+            raise ValueError("記録または保存が完了していません。")
+        if self.recording_error:
+            raise ValueError("記録の保存結果を確認してください。")
 
     def close(self):
         self.disconnect()
