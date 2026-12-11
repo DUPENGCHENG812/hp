@@ -532,7 +532,8 @@ class ExperimentRuntime:
 
     def maintenance_check(self):
         session, recorder = self.session, self.recorder
-        if self.hardware_observed or self.mode.mode != RunMode.SIMULATION or self.logger_paused:
+        if (self.hardware_observed or self.mode.mode != RunMode.SIMULATION
+                or session.safety.mode != RunMode.SIMULATION or self.logger_paused):
             raise ValueError("実機の安全状態を確認できません。")
         if session.state not in (SystemState.DISCONNECTED, SystemState.IDLE):
             raise ValueError("実験または保護処理が継続中です。")

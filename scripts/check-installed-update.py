@@ -61,6 +61,7 @@ def verify_fixture(installation, user_root, openssl):
         publisher = {"n": modulus.strip().split("=")[1], "e": 65537}
         package = folder / "signed-fixture.zip"
         build_update(target_path, base, publisher, key, package, openssl)
+        print(f"Signed simulation update fixture: {package.stat().st_size} bytes.", flush=True)
         shutil.move(target_path, installation.version_path(base))
         write_json(installation.version_path(base) / "build.json", base)
         write_json(installation.root / "factory.json", base)

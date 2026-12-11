@@ -131,6 +131,7 @@ def idle_model():
     model.session = SimpleNamespace(
         state=SystemState.IDLE, active=None, queue=[], feedback={"compressor": 0},
         config=SimpleNamespace(actuators={"compressor": object()}),
+        safety=SimpleNamespace(mode=RunMode.SIMULATION),
         arbiter=SimpleNamespace(valid_feedback=lambda _, value: isinstance(value, (int, float))),
     )
     model.recorder = SimpleNamespace(state="idle", files=None, archive=None, finalizing=None, archive_finalizing=None)
