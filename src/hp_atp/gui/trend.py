@@ -25,6 +25,19 @@ from hp_atp.gui.trend_axes import AxisDialog, AxisSpec, axis_layout, convert_val
 from hp_atp.gui.trend_events import CATEGORIES, CATEGORY_COLORS, TrendEventStore
 
 
+class TimeAxis(pg.DateAxisItem):
+    """Keep clock labels readable even when zoomed to a few seconds."""
+
+    def tickStrings(self, values, scale, spacing):
+        labels = []
+        for value in values:
+            try:
+                labels.append(datetime.fromtimestamp(value).astimezone().strftime("%H:%M:%S"))
+            except (OverflowError, OSError, ValueError):
+                labels.append("")
+        return labels
+
+
 class TrendChart(pg.GraphicsLayoutWidget):
     """Overlay independent Y axes on one time axis."""
 
@@ -60,7 +73,7 @@ class TrendChart(pg.GraphicsLayoutWidget):
             self.plot.hideAxis(side)
         self.ci.layout.setColumnStretchFactor(column, 100)
         self.ci.layout.setRowStretchFactor(0, 100)
-        self.time_axis = pg.DateAxisItem(orientation="bottom")
+        self.time_axis = TimeAxis(orientation="bottom")
         self.ci.addItem(self.time_axis, row=1, col=column)
         self.time_axis.linkToView(self.plot.getViewBox())
         self.time_axis.setTextPen(pg.mkPen(theme.MUTED))
