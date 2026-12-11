@@ -22,7 +22,8 @@ class Installation:
         self.request = root / "app" / "request.json"
 
     def version_path(self, build):
-        return self.versions / version_id(build)
+        identifier = version_id(build)
+        return self.versions / identifier[:-28]
 
     def state(self):
         factory = version_id(self.factory)

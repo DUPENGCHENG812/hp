@@ -31,7 +31,7 @@ try {
     & $python scripts/stamp-build.py $stamp
     if ($LASTEXITCODE -ne 0) { throw 'Build metadata generation failed.' }
     $metadata = Get-Content -LiteralPath $stamp | ConvertFrom-Json
-    $appId = "$version-$($metadata.git_commit)"
+    $appId = "$version-$($metadata.git_commit.Substring(0, 12))"
     & $python -m PyInstaller --noconfirm --clean --onedir --windowed --exclude-module pytest --exclude-module PyInstaller --name ThermLab --paths src --collect-data hp_atp --collect-submodules ctREFPROP --add-data "${stamp}:hp_atp/defaults" main.py
     if ($LASTEXITCODE -ne 0) { throw 'PyInstaller failed.' }
     Copy-Item -LiteralPath $stamp -Destination dist/ThermLab/build.json

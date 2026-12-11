@@ -1,6 +1,6 @@
 # 离线更新协议 v1
 
-安装目录包含 Launcher、工厂版本身份 `factory.json`、受信公钥 `publisher.json`、版本目录 `app/versions/<SemVer>-<commit>` 和原子更新的 `app/current.json`。选择记录包含当前版本、上一可用版本和更新历史。完整安装器设置工厂版本。应用内更新安装完整 PyInstaller onedir，包含该应用所需的 Python、Qt 与依赖。
+安装目录包含 Launcher、工厂版本身份 `factory.json`、受信公钥 `publisher.json`、版本目录 `app/versions/<SemVer>-<12 位 commit 前缀>` 和原子更新的 `app/current.json`。选择记录包含当前版本、上一可用版本和更新历史。完整安装器设置工厂版本。应用内更新安装完整 PyInstaller onedir，包含该应用所需的 Python、Qt 与依赖。
 
 ## ZIP 格式与校验
 

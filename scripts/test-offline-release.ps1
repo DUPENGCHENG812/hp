@@ -21,7 +21,18 @@ function Invoke-Checked {
 function Start-Checked {
     param([string]$File, [string[]]$Arguments)
     $process = Start-Process -FilePath $File -ArgumentList $Arguments -PassThru -Wait
-    if ($process.ExitCode -ne 0) { throw "$File exited with code $($process.ExitCode)" }
+    if ($process.ExitCode -ne 0) {
+        $log = $Arguments | Where-Object { $_ -like '/LOG=*' } | Select-Object -First 1
+        if ($log) {
+            $logPath = $log.Substring(5).Trim('"')
+            if (Test-Path -LiteralPath $logPath) { Get-Content -LiteralPath $logPath -Tail 45 | Write-Host }
+        }
+        $smokeError = Join-Path $env:TEMP 'thermolab-launcher-smoke-error.txt'
+        if (Test-Path -LiteralPath $smokeError) { Get-Content -LiteralPath $smokeError | Write-Host }
+        $appLog = Join-Path $env:LOCALAPPDATA 'ThermLab/runtime/logs/hp-atp.log'
+        if (Test-Path -LiteralPath $appLog) { Get-Content -LiteralPath $appLog -Tail 30 | Write-Host }
+        throw "$File exited with code $($process.ExitCode)"
+    }
 }
 
 function Test-RemoteTcp {
@@ -66,7 +77,8 @@ if ($LegacyInstaller) { $LegacyInstaller = (Resolve-Path -LiteralPath $LegacyIns
 if ($UpdateZip) { $UpdateZip = (Resolve-Path -LiteralPath $UpdateZip).Path }
 $checker = Join-Path $PSScriptRoot 'check-installed-update.py'
 $checkerPython = Join-Path $PSScriptRoot '..\.build-windows\Scripts\python.exe'
-$work = Join-Path ([IO.Path]::GetTempPath()) ('ThermoLab release ' + [guid]::NewGuid())
+$testRoot = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
+$work = Join-Path $testRoot ('TL-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 $rules = @()
 $disabledProfiles = @()
 $restoreLocalAppData = $env:LOCALAPPDATA
@@ -109,7 +121,8 @@ try {
         New-Item -ItemType Directory -Path $env:LOCALAPPDATA | Out-Null
         $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
         Remove-Item Env:PYTHONHOME, Env:PYTHONPATH -ErrorAction SilentlyContinue
-        $installerArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=""$installed""")
+        $setupLog = Join-Path $work 'inno-setup.log'
+        $installerArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=""$installed""", "/LOG=""$setupLog""")
         if ($ScreenshotDirectory) {
             New-Item -ItemType Directory -Path $ScreenshotDirectory -Force | Out-Null
             try {
