@@ -5,8 +5,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from zipfile import BadZipFile
 
-from PySide6.QtCore import QTimer, QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import QFileDialog, QFormLayout, QLabel, QMessageBox, QPushButton, QWidget
 
 from hp_atp.core.build_info import build_identity
@@ -54,7 +54,12 @@ class VersionManagement(QWidget):
         ):
             field = QLabel(str(value) if value is not None else "—")
             field.setWordWrap(True)
+            field.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            field.setToolTip(str(value) if value is not None else "")
             self.form.addRow(label, field)
+        self.build_values = build
+        self.build_copy = self.button("ビルド情報をコピー", self.copy_build)
+        self.path_copy = self.button("パスをコピー", self.copy_paths)
         self.archive_directory = QLabel()
         self.archive_directory.setWordWrap(True)
         self.form.addRow("長期データ保存先", self.archive_directory)
@@ -76,6 +81,19 @@ class VersionManagement(QWidget):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
         self.timer.start(1500)
+
+    def copy_build(self):
+        build = self.build_values
+        text = "\n".join(str(build.get(key) or "—") for key in
+                         ("software_version", "git_commit", "built_at", "python", "lock_sha256"))
+        QGuiApplication.clipboard().setText(text)
+        self.message.setText("ビルド情報をコピーしました。")
+
+    def copy_paths(self):
+        archive = self.window.archive_page.root if self.window.archive_page else "—"
+        text = "\n".join(str(path) for path in (self.config, self.data, archive))
+        QGuiApplication.clipboard().setText(text)
+        self.message.setText("保存先をコピーしました。")
 
     def button(self, title, action):
         button = QPushButton(title)

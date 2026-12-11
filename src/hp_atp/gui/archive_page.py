@@ -1,13 +1,16 @@
 """Experiment project, history, conditions and archive maintenance workspace."""
 
 import json
+import os
+import shutil
 from concurrent.futures import CancelledError, ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from math import isfinite
 from pathlib import Path
 
-from PySide6.QtCore import QDateTime, QItemSelectionModel, Qt, QTimer
+from PySide6.QtCore import QDateTime, QItemSelectionModel, QSettings, Qt, QTimer
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -22,6 +25,8 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
@@ -263,6 +268,74 @@ def history_capacity(groups, gap):
     return capacity + 2
 
 
+def human_bytes(value):
+    value = float(value or 0)
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if abs(value) < 1024 or unit == "TiB":
+            return f"{value:.1f} {unit}" if unit != "B" else f"{value:.0f} B"
+        value /= 1024
+
+
+def storage_statistics(page):
+    """Aggregate archive capacities from segment metadata instead of walking the whole tree."""
+    archive = Archive(page.root)
+    segments = archive.list("segments") or []
+    parquet = staging = 0
+    pending = 0
+    throughput = []
+    for item in segments:
+        parquet += int(item.get("bytes") or 0)
+        csv_path = archive.path(item["csv"]) if item.get("csv") else None
+        size = int(item.get("csv_bytes") or 0)
+        if csv_path is not None and csv_path.exists():
+            staging += size
+            pending += 1
+        first, last = item.get("first_at"), item.get("last_at")
+        if first and last and size:
+            start = datetime.fromisoformat(first)
+            end = datetime.fromisoformat(last)
+            seconds = (end - start).total_seconds()
+            if seconds > 0:
+                throughput.append((end.timestamp(), size / seconds))
+    throughput.sort()
+    rate = sum(item[1] for item in throughput[-10:]) / min(10, len(throughput)) if throughput else 0.0
+    free = shutil.disk_usage(page.root).free
+    legacy = 0
+    if Path(page.legacy_root).exists():
+        for base, _, files in os.walk(page.legacy_root):
+            for name in files:
+                if name.lower().endswith(".csv"):
+                    try:
+                        legacy += os.path.getsize(os.path.join(base, name))
+                    except OSError:
+                        continue
+    preferences = page.preferences
+    backup = "未設定"
+    if preferences.onedrive and preferences.backup_directory:
+        try:
+            state, detail = backup_state(archive, Path(preferences.backup_directory).expanduser(),
+                                         onedrive=True)
+            backup = f"{state} · {detail}" if detail else state
+        except (OSError, ValueError) as exc:
+            backup = f"確認失敗 · {exc}"
+    cleanable = 0
+    if preferences.retention_mode != "full" and preferences.backup_directory and preferences.retention_days:
+        try:
+            candidates = cleanup_candidates(archive, Path(preferences.backup_directory).expanduser(),
+                                            preferences.retention_days, mode=preferences.retention_mode)
+            by_id = {item.get("id"): item for item in segments}
+            cleanable = sum(int(by_id.get(identifier, {}).get("csv_bytes") or 0) for identifier in candidates)
+        except (OSError, ValueError):
+            cleanable = 0
+    return {
+        "parquet": parquet, "staging": staging, "legacy": legacy, "free": free,
+        "rate": rate, "remaining": free / rate if rate > 0 else None,
+        "pending": pending, "otal": len(segments), "backup": backup,
+        "cleanable": cleanable, "retention": preferences.retention_mode,
+        "total": len(segments),
+    }
+
+
 class ArchivePage(QWidget):
     def __init__(self, preferences_path, fallback, runtime, *, legacy_root=None, tr=None):
         super().__init__()
@@ -385,6 +458,7 @@ class ArchivePage(QWidget):
                              ("10 秒", 10000), ("1 分", 60000), ("任意幅", -1)):
             self.bucket.addItem(label, value)
         controls.addWidget(button("検索", self.search))
+        controls.addWidget(button("測点選択", self.choose_measurements))
         controls.addWidget(button("トレンド", self.history_plot))
         controls.addStretch()
         controls.addWidget(QLabel("出力時間幅"))
@@ -394,6 +468,7 @@ class ArchivePage(QWidget):
         self.output = QTabWidget()
         self.preview = table(("観測時刻", "実験 ID", "条件 ID", "構成 ID", "測定 ID", "機器", "値", "単位", "出所",
                               "有効", "理由"))
+        self.preview.itemDoubleClicked.connect(self.show_preview_details)
         self.history_host = QWidget()
         self.history_layout = QVBoxLayout(self.history_host)
         self.history_layout.setContentsMargins(0, 0, 0, 0)
@@ -403,12 +478,34 @@ class ArchivePage(QWidget):
         layout.addWidget(self.output, 1)
         return page
 
+    def refresh_storage_stats(self):
+        self.storage_stats.setText("容量を集計中…")
+        self.launch(lambda token: storage_statistics(self), self.show_storage_stats, refresh_after=False)
+
+    def show_storage_stats(self, stats):
+        remaining = (f"{stats['remaining'] / 3600:.1f} 時間" if stats["remaining"] is not None
+                     else "算出不可（記録実績なし）")
+        self.storage_stats.setText(
+            f"Parquet: {human_bytes(stats['parquet'])} / 暫定CSV: {human_bytes(stats['staging'])} / "
+            f"旧CSV: {human_bytes(stats['legacy'])}\n"
+            f"空き容量: {human_bytes(stats['free'])} / 記録速度: {human_bytes(stats['rate'])}/s / "
+            f"記録可能: {remaining}\n"
+            f"待封存ブロック: {stats['pending']} / {stats['total']} / 保留方針: {stats['retention']}\n"
+            f"OneDrive バックアップ: {stats['backup']} / 整理可能CSV: {human_bytes(stats['cleanable'])}"
+        )
+
     def maintenance_panel(self):
         page = QWidget()
         layout = QVBoxLayout(page)
         self.storage = QLabel(str(self.root))
         self.storage.setWordWrap(True)
         layout.addWidget(self.storage)
+        self.storage_stats = QLabel("容量統計は未取得です。")
+        self.storage_stats.setWordWrap(True)
+        self.storage_stats.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addWidget(self.storage_stats)
+        layout.addWidget(button("容量統計を更新", self.refresh_storage_stats),
+                         alignment=Qt.AlignmentFlag.AlignLeft)
         self.auto_status = QLabel("バックアップ待ち")
         self.auto_status.setWordWrap(True)
         layout.addWidget(self.auto_status)
@@ -722,11 +819,104 @@ class ArchivePage(QWidget):
                 return raw_query(db, Archive(self.root), selection, COLUMNS, limit=501).fetchall()
 
         def render(rows):
-            set_rows(self.preview, [(None, (local_time(portable(row[0])), *row[1:])) for row in rows[:500]])
+            self._preview_rows = rows[:500]
+            display = []
+            for row in self._preview_rows:
+                values = list(row)
+                values[0] = local_time(portable(values[0]))
+                display.append((None, tuple(values)))
+            set_rows(self.preview, display)
+            for index, row in enumerate(self._preview_rows):
+                for column in (1, 2, 3):
+                    item = self.preview.item(index, column)
+                    if item is not None:
+                        item.setText(str(row[column])[:8])
+                        item.setToolTip(str(row[column]))
             self.output.setCurrentIndex(0)
             self.message.setText("最初の 500 件を表示中" if len(rows) > 500 else f"{len(rows)} 件")
 
         self.launch(query, render, refresh_after=False)
+
+    def choose_measurements(self):
+        selection = self.selection()
+        if not selection.run_ids:
+            self.message.setText("先に実験を選択してください。")
+            return
+        metadata = {}
+        for (run, config, measurement), meta in history_metadata(Archive(self.root), selection.run_ids).items():
+            metadata.setdefault(measurement, meta)
+        if not metadata:
+            self.message.setText("選択した実験の構成情報に測点がありません。")
+            return
+        current = {item.strip() for item in self.filters["測定 ID"].text().split(",") if item.strip()}
+        favorites_path = Path(self.preferences_path).with_suffix(".favorites.ini")
+        settings = QSettings(str(favorites_path), QSettings.Format.IniFormat)
+        favorites = set(settings.value("favorites", [], type=list))
+        dialog = QDialog(self)
+        dialog.setWindowTitle("測点選択")
+        dialog.resize(520, 560)
+        layout = QVBoxLayout(dialog)
+        search = QLineEdit()
+        search.setPlaceholderText("名称・単位・ID で検索")
+        layout.addWidget(search)
+        listing = QListWidget()
+        layout.addWidget(listing, 1)
+
+        def populate(text=""):
+            listing.clear()
+            for identifier, meta in sorted(metadata.items(),
+                                           key=lambda pair: (str(pair[1].get("kind")), pair[0])):
+                label = f"{meta.get('name') or identifier} [{meta.get('unit') or '—'}] · {identifier}"
+                if text and text.casefold() not in label.casefold():
+                    continue
+                item = QListWidgetItem(("★ " if identifier in favorites else "") + label)
+                item.setData(Qt.ItemDataRole.UserRole, identifier)
+                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                item.setCheckState(Qt.CheckState.Checked if identifier in current else Qt.CheckState.Unchecked)
+                item.setToolTip(str(meta.get("kind") or ""))
+                listing.addItem(item)
+
+        def toggle_favorite(item):
+            identifier = item.data(Qt.ItemDataRole.UserRole)
+            (favorites.discard if identifier in favorites else favorites.add)(identifier)
+            settings.setValue("favorites", sorted(favorites))
+            populate(search.text())
+
+        populate()
+        search.textChanged.connect(populate)
+        listing.itemDoubleClicked.connect(toggle_favorite)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            chosen = [listing.item(row).data(Qt.ItemDataRole.UserRole) for row in range(listing.count())
+                      if listing.item(row).checkState() == Qt.CheckState.Checked]
+            if chosen:
+                self.filters["測定 ID"].setText(",".join(chosen))
+                self.message.setText(f"{len(chosen)} 測点を選択しました。")
+        dialog.deleteLater()
+
+    def show_preview_details(self, row, _column=0):
+        rows = getattr(self, "_preview_rows", [])
+        if not (0 <= row < len(rows)):
+            return
+        values = rows[row]
+        text = "\n".join(f"{title}: {value}" for title, value in zip(COLUMNS, values))
+        dialog = QDialog(self)
+        dialog.setWindowTitle("測定行の詳細")
+        dialog.resize(520, 420)
+        layout = QVBoxLayout(dialog)
+        body = QPlainTextEdit(text)
+        body.setReadOnly(True)
+        layout.addWidget(body)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        copy = buttons.addButton("全体をコピー", QDialogButtonBox.ButtonRole.ActionRole)
+        copy.clicked.connect(lambda: QGuiApplication.clipboard().setText(text))
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.exec()
+        dialog.deleteLater()
 
     def history_plot(self):
         selection = self.selection()
