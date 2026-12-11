@@ -29,6 +29,11 @@ def main():
         "data_schema": 1,
         "protocol": 1,
     }
+    publisher_path = Path("packaging/publisher.json")
+    if publisher_path.exists():
+        publisher = json.loads(publisher_path.read_text(encoding="utf-8-sig"))
+        public_key = json.dumps(publisher, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        stamp["publisher_sha256"] = hashlib.sha256(public_key).hexdigest()
     output.write_text(json.dumps(stamp), encoding="utf-8")
 
 

@@ -1,7 +1,9 @@
 param(
     [Parameter(Mandatory)][string]$OfflineZip,
     [Parameter(Mandatory)][string]$Installer,
-    [switch]$BlockNetwork
+    [switch]$BlockNetwork,
+    [string]$BaseInstaller,
+    [string]$UpdateZip
 )
 $ErrorActionPreference = 'Stop'
 if ($BlockNetwork -and $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
@@ -57,6 +59,10 @@ function Assert-UpgradeFixtures {
 }
 
 $Installer = (Resolve-Path -LiteralPath $Installer).Path
+if ($BaseInstaller) { $BaseInstaller = (Resolve-Path -LiteralPath $BaseInstaller).Path }
+if ($UpdateZip) { $UpdateZip = (Resolve-Path -LiteralPath $UpdateZip).Path }
+$checker = Join-Path $PSScriptRoot 'check-installed-update.py'
+$checkerPython = Join-Path $PSScriptRoot '..\.build-windows\Scripts\python.exe'
 $work = Join-Path ([IO.Path]::GetTempPath()) ('ThermoLab release ' + [guid]::NewGuid())
 $rules = @()
 $disabledProfiles = @()
@@ -66,7 +72,7 @@ $restorePythonHome = $env:PYTHONHOME
 $restorePythonPath = $env:PYTHONPATH
 try {
     $portable = Join-Path $work 'Offline'
-    $installed = Join-Path $work 'Program Files'
+    $installed = Join-Path $work 'ThermoLab 实验 日本語'
     Expand-Archive -LiteralPath $OfflineZip -DestinationPath $portable
     $address = '1.1.1.1'
     if ($BlockNetwork) {
@@ -101,15 +107,23 @@ try {
         $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
         Remove-Item Env:PYTHONHOME, Env:PYTHONPATH -ErrorAction SilentlyContinue
         $installerArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=""$installed""")
-        Start-Checked $Installer $installerArgs
-        $exe = Join-Path $installed 'ThermLab.exe'
+        if ($BaseInstaller) { Start-Checked $BaseInstaller $installerArgs }
+        else { Start-Checked $Installer $installerArgs }
+        $exe = Join-Path $installed 'Launcher.exe'
         Start-Checked $exe @('--smoke-test')
         Start-Checked $exe @('--archive-smoke-test')
         $installedFixtures = Add-UpgradeFixtures (Join-Path $env:LOCALAPPDATA 'ThermLab')
+        if ($UpdateZip) {
+            Invoke-Checked $checkerPython @($checker, $installed, $UpdateZip)
+            Assert-UpgradeFixtures $installedFixtures
+        }
         Start-Checked $Installer $installerArgs
         Start-Checked $exe @('--smoke-test')
         Start-Checked $exe @('--archive-smoke-test')
         Assert-UpgradeFixtures $installedFixtures
+        Start-Checked (Join-Path $installed 'unins000.exe') @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
+        Assert-UpgradeFixtures $installedFixtures
+        if (Test-Path -LiteralPath $exe) { throw 'Uninstall left the launcher in place.' }
     } finally {
         Pop-Location
     }
@@ -126,7 +140,7 @@ try {
     foreach ($profile in $disabledProfiles) {
         Set-NetFirewallProfile -Name $profile -Enabled False -ErrorAction Continue
     }
-    $uninstaller = Join-Path $work 'Program Files\unins000.exe'
+    $uninstaller = Join-Path $installed 'unins000.exe'
     if (Test-Path -LiteralPath $uninstaller) {
         Start-Checked $uninstaller @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
     }
