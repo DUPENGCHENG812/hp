@@ -1,5 +1,6 @@
 """Exercise the real staged binaries through the updater on the Windows runner."""
 
+import os
 import runpy
 import shutil
 import subprocess
@@ -13,16 +14,37 @@ from hp_atp.deployment.launcher import health_check
 from hp_atp.deployment.user_files import check_user_schema
 
 
+def capture(installation, stage, package=None):
+    if os.environ.get("THERMOLAB_SMOKE_SCREENSHOTS"):
+        env = {**os.environ, "THERMOLAB_SMOKE_STAGE": stage}
+        if package is not None:
+            env["THERMOLAB_SMOKE_PACKAGE"] = str(package)
+        subprocess.run([str(installation.root / "Launcher.exe"), "--smoke-test"], env=env, check=True)
+
+
 def verify(installation, package, user_root):
     before = installation.state()["current"]
     check_user_schema(user_root, before)
+    capture(installation, "compatibility", package)
+    if os.environ.get("THERMOLAB_SMOKE_SCREENSHOTS"):
+        try:
+            installation.update(installation.state(), package, lambda _: False)
+        except ValueError as error:
+            installation.record(installation.state(), "failed", detail=str(error))
+        else:
+            raise SystemExit("Expected the simulated health check to fail")
+        capture(installation, "update-failure")
     installation.update(installation.state(), package, health_check)
     if installation.state()["current"] == before:
         raise SystemExit("Update did not switch the current version")
-    subprocess.run([str(installation.root / "Launcher.exe"), "--smoke-test"], check=True)
+    if os.environ.get("THERMOLAB_SMOKE_SCREENSHOTS"):
+        capture(installation, "update-success")
+    else:
+        subprocess.run([str(installation.root / "Launcher.exe"), "--smoke-test"], check=True)
     installation.rollback(installation.state(), health_check)
     if installation.state()["current"] != before:
         raise SystemExit("Rollback did not restore the base program")
+    capture(installation, "rollback")
 
 
 def verify_fixture(installation, user_root, openssl):

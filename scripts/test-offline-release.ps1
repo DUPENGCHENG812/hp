@@ -117,6 +117,11 @@ try {
             } catch { Write-Warning $_ }
         }
         if ($LegacyInstaller) {
+            Start-Checked $Installer $installerArgs
+            Start-Checked (Join-Path $installed 'Launcher.exe') @('--smoke-test')
+            Start-Checked (Join-Path $installed 'unins000.exe') @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
+            $env:LOCALAPPDATA = Join-Path $work 'Upgrade AppData'
+            New-Item -ItemType Directory -Path $env:LOCALAPPDATA | Out-Null
             Start-Checked $LegacyInstaller $installerArgs
             Start-Checked (Join-Path $installed 'ThermLab.exe') @('--smoke-test')
             $legacyFixtures = Add-UpgradeFixtures (Join-Path $env:LOCALAPPDATA 'ThermLab')
@@ -134,12 +139,15 @@ try {
             try { Start-Checked $exe @('--smoke-test') }
             finally { Remove-Item Env:THERMOLAB_SMOKE_SCREENSHOTS -ErrorAction SilentlyContinue }
         }
-        if ($UpdateZip) {
-            Invoke-Checked $checkerPython @($checker, $installed, $userRoot, $UpdateZip)
-        } else {
-            $openssl = Join-Path $env:ProgramFiles 'Git/usr/bin/openssl.exe'
-            Invoke-Checked $checkerPython @($checker, $installed, $userRoot, '--fixture', $openssl)
-        }
+        try {
+            if ($ScreenshotDirectory) { $env:THERMOLAB_SMOKE_SCREENSHOTS = $ScreenshotDirectory }
+            if ($UpdateZip) {
+                Invoke-Checked $checkerPython @($checker, $installed, $userRoot, $UpdateZip)
+            } else {
+                $openssl = Join-Path $env:ProgramFiles 'Git/usr/bin/openssl.exe'
+                Invoke-Checked $checkerPython @($checker, $installed, $userRoot, '--fixture', $openssl)
+            }
+        } finally { Remove-Item Env:THERMOLAB_SMOKE_SCREENSHOTS -ErrorAction SilentlyContinue }
         Assert-UpgradeFixtures $installedFixtures
         Start-Checked $Installer $installerArgs
         Start-Checked $exe @('--smoke-test')

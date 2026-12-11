@@ -94,7 +94,10 @@ def main():
             raise ValueError("ThermoLab は既に起動しています。")
         return run(Path(sys.executable).parent, sys.argv[1:])
     except Exception as error:
-        ctypes.windll.user32.MessageBoxW(None, str(error), "ThermoLab", 0x10)
+        if "--smoke-test" in sys.argv or "--archive-smoke-test" in sys.argv:
+            (Path(os.environ["TEMP"]) / "thermolab-launcher-smoke-error.txt").write_text(str(error), encoding="utf-8")
+        else:
+            ctypes.windll.user32.MessageBoxW(None, str(error), "ThermoLab", 0x10)
         return 1
     finally:
         if handle:

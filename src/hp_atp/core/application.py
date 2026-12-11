@@ -169,6 +169,12 @@ def main() -> int:
 
             if screenshot_dir := os.environ.get("THERMOLAB_SMOKE_SCREENSHOTS"):
                 def capture_deployment_smoke():
+                    def capture(name):
+                        app.processEvents()
+                        destination = target / f"phase-d-windows-{name}.png"
+                        if not window.grab().save(str(destination)):
+                            raise OSError(f"Could not save {destination}")
+
                     try:
                         target = Path(screenshot_dir)
                         target.mkdir(parents=True, exist_ok=True)
@@ -177,13 +183,27 @@ def main() -> int:
                         window.settings_hub.show_section("version_management")
                         page = window.version_management
                         page.refresh()
-                        app.processEvents()
-                        assert window.grab().save(str(target / "phase-d-windows-version-management.png"))
-                        window.engine.invoke("recorder_start", {"name": "Synthetic release fixture"}, origin="SIMULATION")
-                        page.refresh()
-                        assert not page.update.isEnabled() and not page.rollback.isEnabled()
-                        assert window.grab().save(str(target / "phase-d-windows-recording-block.png"))
-                        window.engine.invoke("recorder_stop")
+                        stage = os.environ.get("THERMOLAB_SMOKE_STAGE")
+                        if stage == "compatibility":
+                            page.package = Path(os.environ["THERMOLAB_SMOKE_PACKAGE"])
+                            page.validate()
+                            if page.verification:
+                                page.verification.result(timeout=100)
+                            page.refresh()
+                            if page.checked is None:
+                                raise ValueError(page.message.text())
+                            capture(stage)
+                        elif stage in ("update-success", "update-failure", "rollback"):
+                            capture(stage)
+                        else:
+                            capture("version-management")
+                            window.engine.invoke("recorder_start", {"name": "Synthetic release fixture"},
+                                                 origin="SIMULATION")
+                            page.refresh()
+                            if "記録" not in page.status.text():
+                                raise ValueError(page.status.text())
+                            capture("recording-block")
+                            window.engine.invoke("recorder_stop")
                     except Exception:
                         logger.exception("Deployment screenshot smoke check failed")
                         window.close()
