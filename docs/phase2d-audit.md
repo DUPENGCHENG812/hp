@@ -1,0 +1,55 @@
+# ThermoLab Phase 2D 验收报告
+
+基线为 GitHub `bad130a`。以下容量和故障测试使用合成数据。现场运行参数、实际实验文件和设备地址均未随提交上传。
+
+## 交付范围
+
+| 模块 | 改动 |
+| --- | --- |
+| 实验数据存储 | SQLite 索引、可移动元数据、分类 CSV 暂存、DuckDB 编码并验证的 Parquet。分块包含行数、UTC 时段、逻辑校验和 SHA-256 |
+| 现场数据入口 | 由已运行的 LR8450 采集线程旁路接收新读数，保留原读数和单位、换算值、设备时间及 PC 时间。现有控制读取最新缓存的路径保留 |
+| 运行信息 | 项目、实验、工况和配置版本各有 UUID。可记录中切换工况，保存适用配置、软件提交、事件、控制、演算和定常区间 |
+| 历史分析 | Indexed DuckDB 查询、带极值与缺测断点的历史趋势、定宽横表、Excel 分页、CSV 及 Parquet 导出。可按归档配置重算直接引用测点的公式，输出独立的 Result |
+| 恢复与备份 | 重启检查、保留中断原文件、恢复持久化记录并处理缺失归档、重建损坏 SQLite、恢复已封存块和经校验的旧 CSV 导入 |
+| GUI 与发布 | 「長期データ」可管理项目、运行条件、定常区间、历史、导出及备份。Windows 锁定 DuckDB，两个离线安装路径均增加归档启动检验 |
+
+## 自动化和故障检验
+
+检测原始电压和换算压力、相同读数的新接收事件、重复监控快照、TEST 模式隔离、跨日与大小分割、配置和工况切换、运行标识、定常区间修订、列筛选、导出取消及 Excel 工作表上限。故障用例覆盖有界队列积压、模拟 ENOSPC、实际子进程未正常退出、残缺 CSV 尾部及校验失败、SQLite 重建、移动目录和备份中断。旧版 Recorder、保护调度和设备通信的回归测试随全套运行。
+
+## 容量实测
+
+60 天及 90 天数据集使用 16 测点、1 s 基准周期，设备实际合成采样间隔按通道分别为 1–4 s。128 测点用例使用 500 ms 基准周期，设备采样间隔分别为 0.5–2 s。完整数据集逐小时实际写入 Parquet 并登记入 SQLite。合成信号变化、无效样本、未产生的数据、日期变动、工况与配置版本均参与测试。容量测试保留所有合成 Parquet，单小时 CSV 物化仅用于估算长期暂存空间。
+
+| 场景 | 原始行数 | Parquet 大小 | 文件数 | 校验及整段统计 | 进程 RSS 峰值 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 24 小时 · 正式写入器 · 16 测点 / 1 s | 718,333 | 14.1 MB | 27，含事件 | 写入总计 19.8 s，停止归档阶段 1.13 s | 153 MiB，采样值 |
+| 7 天 · 128 测点 / 500 ms | 80,419,872 | 1.35 GB | 168 | 0.79 s | 430 MiB |
+| 60 天 · 16 测点 / 1 s | 43,082,072 | 843 MB | 1,440 | 0.85 s | 184 MiB |
+| 90 天 · 16 测点 / 1 s | 64,623,111 | 1.26 GB | 2,160 | 1.55 s | 202 MiB |
+
+容量生成总耗时分别为 210 s、103 s 和 160 s，累计 CPU 时间为 198 s、95 s 和 145 s。统计包含实际行数、无效数据、工况、配置版本和实验数量。60 天穿越两个实验、20 个工况和 20 个配置版本，验证 251,303 条无效样本。90 天验证三个实验，基于定常区间索引查前 1,000 行耗时 0.34 s。60 天导出 3,590 条选定记录，CSV、Excel、Parquet 分别耗时 0.034 s、0.148 s、0.017 s。
+
+生产写入器另外完整跑过 16、32、64、128 测点与 500 ms、1 s 的八种组合。每组覆盖跨日、变更配置、工况和缺测。测试采用加速投递，队列峰值 97–99 批，程序限制为 128 批。24 小时等效写入的 CSV 占 274.7 MB，Parquet 占 14.1 MB，压缩后比暂存 CSV 小约 94.9%。由于源 CSV 默认保留，两者均计入容量。
+
+原始数字可复核。[24 小时写入](validation/phase2d-writer-24h.json) · [测点矩阵](validation/phase2d-writer-matrix.json) · [128 测点 7 天](validation/phase2d-capacity-7d-128ch.json) · [60 天](validation/phase2d-capacity-60d.json) · [90 天](validation/phase2d-capacity-90d.json)
+
+## 容量边界
+
+128 测点、500 ms 基准混合采样在 7 天完成全量验证。按该数据的 1.35 GB / 7 天推算，60 天 Parquet 约 11.6 GB，另有约 250 GB 源 CSV。当前 Cloud 数据卷总容量 7.9 GiB，无法执行这一密度的 60 天全量测试。16 测点完成 60 天和 90 天全量压缩数据验收。60 / 90 天仍需在实际记录主机上根据测点数量、间接采样率、CSV 和备份保留方案规划磁盘。
+
+## 可复现命令
+
+```bash
+export PYTHONPATH=src
+python scripts/benchmark-phase2d.py /path/to/synthetic-archive /tmp/phase2d-60.json
+python scripts/benchmark-phase2d.py /path/to/synthetic-128 /tmp/phase2d-128.json --days 7 --channels 128 --period 500
+python scripts/benchmark-phase2d.py /path/to/synthetic-90 /tmp/phase2d-90.json --days 90
+python scripts/benchmark-phase2d-write.py /tmp/phase2d-24h.json --seconds 86400 --channels 16 --period 1000 --rotation-seconds 3600 --rotation-mib 128
+QT_QPA_PLATFORM=offscreen python scripts/phase2d-gui-acceptance.py --seconds 3610 --report /tmp/phase2d-simulation.json
+QT_QPA_PLATFORM=offscreen python scripts/benchmark-phase2.py --archive --seconds 3610 --channels 64 --output /tmp/phase2d-logger.json
+```
+
+## 尚待实际环境确认
+
+实际 Logger 和其他现场设备、公司 NAS、许可版 REFPROP、Windows 公司电脑及物理断电下的设备和文件系统行为需要现场验证。Logger 未提供设备测量时间时仅保留 PC 接收时间。已归档公式重算使用直接测点的精确时标匹配；嵌套公式及异步 REFPROP 自定义状态点的完整离线重放尚未实现。实验软件仍保留 Hardware 仅监测及记录的控制限制。

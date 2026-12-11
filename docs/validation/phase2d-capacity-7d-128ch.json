@@ -1,0 +1,54 @@
+{
+  "days": 7,
+  "channels": 128,
+  "base_period_ms": 500,
+  "rows": 80419872,
+  "estimated_bytes_at_start": 1935360000,
+  "disk_free_bytes_at_start": 4383490048,
+  "staging_csv_bytes_per_hour_sample": 173358104,
+  "staging_csv_rows_in_sample": 478689,
+  "archive_parquet_bytes": 1354502343,
+  "segments": 168,
+  "elapsed_s": 209.96919187999993,
+  "cpu_s": 197.632497887,
+  "peak_rss_mib": 430.1171875,
+  "checked_ranges": {
+    "1": {
+      "rows": 11488553,
+      "invalid": 66398,
+      "segments": 24,
+      "runs": 1,
+      "conditions": 1,
+      "configs": 1,
+      "query_s": 0.23905466999985947
+    },
+    "7": {
+      "rows": 80419872,
+      "invalid": 464759,
+      "segments": 168,
+      "runs": 1,
+      "conditions": 3,
+      "configs": 3,
+      "query_s": 0.7853709309999886
+    }
+  },
+  "stable_preview_rows": 1000,
+  "stable_query_s": 3.229806544999974,
+  "exports": {
+    ".csv": {
+      "s": 0.059616761999905066,
+      "rows": 7179,
+      "bytes": 461457
+    },
+    ".xlsx": {
+      "s": 0.6077164660000562,
+      "rows": 7179,
+      "bytes": 185541
+    },
+    ".parquet": {
+      "s": 0.06757367200020781,
+      "rows": 7179,
+      "bytes": 71887
+    }
+  }
+}

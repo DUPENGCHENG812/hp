@@ -1,0 +1,16 @@
+[
+  {
+    "channels": 16,
+    "base_period_ms": 1000,
+    "rows": 718333,
+    "segments": 27,
+    "traffic_seconds": 86400,
+    "elapsed_s": 19.788422912999977,
+    "close_verify_s": 1.1284702779998952,
+    "cpu_s": 26.29553344,
+    "rss_mib_max": 152.83203125,
+    "queue_peak": 97,
+    "staging_bytes": 274690608,
+    "parquet_bytes": 14057760
+  }
+]

@@ -1,5 +1,16 @@
 # ThermoLab GUI acceptance screenshots
 
+## Phase 2D long-term archive workspace
+
+Actual Qt captures from source commit `9da35aa` with the mock heat-pump session and synthetic experimental data. The Linux virtual screens were measured by Qt at 96 logical DPI and 100% scaling (DPR 1). All captures show SIMULATION mode.
+
+| View | 1366×768 | 1920×1080 |
+| --- | --- | --- |
+| Experiment history and stable interval | [1366×768](phase2d-history-1366x768.png) | [1920×1080](phase2d-history-1920x1080.png) |
+| Indexed history query | [1366×768](phase2d-search-1366x768.png) | [1920×1080](phase2d-search-1920x1080.png) |
+| Historical pressure trend | [1366×768](phase2d-trend-1366x768.png) | [1920×1080](phase2d-trend-1920x1080.png) |
+| Disk usage and backup | [1366×768](phase2d-backup-1366x768.png) | [1920×1080](phase2d-backup-1920x1080.png) |
+
 ## Phase 2 runtime and device communications
 
 Actual Qt captures on Linux at 1366×768, 100% scaling / 96 logical DPI. The Hardware display is backed by the loopback synthetic LR8450 server. The fixture does not contact real instruments. The three captures use temporary settings and synthetic channel values.
