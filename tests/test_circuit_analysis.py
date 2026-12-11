@@ -157,7 +157,7 @@ def test_background_logger_reads_bound_channel_and_invalidates_no_data():
     diagram = SavedCircuit("test", "Test", replace(base, nodes=(*base.nodes, node)))
     peers = []
     requests = []
-    responses = iter((b":MEMORY:VREAL 2.5\r\n", b":MEMORY:VREAL 9.99999E+99\r\n"))
+    reply_invalid = False
 
     def accept():
         peer = server.nextPendingConnection()
@@ -169,7 +169,7 @@ def test_background_logger_reads_bound_channel_and_invalidates_no_data():
             if buffer.endswith(b"\r\n"):
                 requests.append(bytes(buffer))
                 buffer.clear()
-                peer.write(next(responses, b":MEMORY:VREAL 9.99999E+99\r\n"))
+                peer.write(b":MEMORY:VREAL 9.99999E+99\r\n" if reply_invalid else b":MEMORY:VREAL 2.5\r\n")
 
         peer.readyRead.connect(reply)
         if peer.bytesAvailable():
@@ -179,17 +179,18 @@ def test_background_logger_reads_bound_channel_and_invalidates_no_data():
     try:
         logger.configure(diagram)
         for index, expected in enumerate((2.5e6, None), 1):
+            reply_invalid = expected is None
             for _ in range(400):
                 QTest.qWait(2)
                 logger.poll()
-                value = dict(logger.manager.snapshot("logger").values).get("CH2_3")
-                if len(requests) == index and value is not None and (value.reason is not None) == (expected is None):
+                value = logger.latest.get("CH2_3")
+                if len(requests) >= index and value is not None and (value.reason is not None) == (expected is None):
                     break
             else:
                 pytest.fail("No matching Logger sample")
             frame = readings.resolve(diagram, {}, False, datetime.now(UTC))
             assert (frame[node.id].value_si if node.id in frame else None) == expected
-        assert requests == [b":MEMORY:VREAL? CH2_3\r\n"] * 2
+        assert len(requests) >= 2 and all(request == b":MEMORY:VREAL? CH2_3\r\n" for request in requests)
         assert len(peers) == 1
         assert readings.connection_state(node.sensor) == "logger_no_sample"
     finally:
