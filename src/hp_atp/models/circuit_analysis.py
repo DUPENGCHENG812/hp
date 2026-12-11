@@ -48,13 +48,14 @@ class Formula:
     unit: str = ""
     key: str = ""
     show_in_measurements: bool = False
+    difference: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not self.name.strip() or len(self.name) > 80:
             raise ConfigError("analysis_name_required")
         if not isinstance(self.unit, str) or len(self.unit) > 24 or not isinstance(self.key, str):
             raise ConfigError("analysis_formula_invalid")
-        if type(self.show_in_measurements) is not bool:
+        if type(self.show_in_measurements) is not bool or type(self.difference) is not bool:
             raise ConfigError("analysis_formula_invalid")
         _formula_ast(self.expression)
 

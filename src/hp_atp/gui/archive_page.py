@@ -243,7 +243,7 @@ def history_metadata(archive, run_ids):
             for formula in (registry.get("analysis") or {}).get("formulas", ()):
                 metadata[(run_id, config_id, formula.get("key"))] = {
                     "name": formula.get("name"), "unit": formula.get("unit"),
-                    "kind": "formula", "delta": formula.get("unit") == "K",
+                    "kind": "formula", "delta": bool(formula.get("difference")),
                 }
     return metadata
 

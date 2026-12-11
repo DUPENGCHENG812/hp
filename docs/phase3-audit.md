@@ -87,3 +87,23 @@ Phase 3 的源码实现与自动化测试主体完成；3G 的交互细化、3H�
 - 3G：新增「測点選択」对话框，按归档配置读取名称/单位、按物理量排序、名称/单位/ID 搜索、多选、双击收藏（QSettings 持久化）；查询结果中 Run/Condition/Config UUID 默认显示前 8 位并在悬停显示完整值；双击行打开详情并可复制全部字段。
 - 3H：保管页新增后台容量统计（基于段元数据，不遍历整个数据目录）：Parquet、暂定 CSV、旧 CSV、磁盘剩余、记录速度、预计可记录时间、待封存块、保留策略、OneDrive 备份状态、可整理 CSV 容量。版本页新增“ビルド情報をコピー”“パスをコピー”，字段可选中复制。
 - 未完成：导出范围/取消/结果提示的实际 GUI 操作验收；性能压力测试；真实 DPI 可操作性逐项检查；Windows 安装/升级/离线验收。
+## 3G/3H 与验收证据（本轮）
+
+**提交**：`a81a42d`（3G/3H 主体）；本轮后续提交包含公式温差属性、降采样 config 分区与验收脚本。
+**测试命令**：`.venv\Scripts\python.exe -m pytest -q`。
+**3G 证据**：`tests/test_storage_summary.py`、`tests/test_history_trend.py` 及真实归档 `scripts/phase3-history-acceptance.py`；历史截图 `docs/screenshots/phase3/phase3-history-*.png`。
+**3H 证据**：保管页后台容量统计；`tests/test_storage_summary.py`；版本页复制按钮。
+**性能**：`scripts/benchmark-phase2.py --seconds 20 --channels {16,32,64,128} --archive`，报告 `docs/validation/phase3-gui-stress-*.json`。
+
+| 测点 | CPU% | GUI 延迟 mean/p95/max (ms) | RSS 末值 (MiB) | 启动 (ms) |
+|---|---|---|---|---|
+| 16 | 15.0 | 2.98 / 12 / 75 | 325.0 | 3250 |
+| 32 | 19.8 | 3.62 / 13 / 137 | 323.4 | 2922 |
+| 64 | 32.4 | 3.62 / 12 / 91 | 326.9 | 2750 |
+| 128 | 35.8 | 4.58 / 13 / 44 | 330.3 | 2594 |
+
+条件差异：Phase 2D 基准为 15 秒、64 测点及不同的构建/机器；本轮为 20 秒、同一提交内比较 16/32/64/128，且 REFPROP 未连接。不得直接与 Phase 2D 的 CPU 数值做同比。
+
+**DPI 可操作性**：`scripts/phase3-dpi-check.py` 对 1366×768、1920×1080、2560×1440 × 100%/125%/150% 共 9 组检查窗口尺寸、顶栏按钮可达性、文本宽度与测量区高度，全部通过；报告 `docs/validation/phase3-dpi-*.json`。
+
+**Windows 构建**：GitHub Actions `Windows packages`（workflow_dispatch）执行构建与离线安装/升级验证；结果以 Actions 运行为准，不在本机生成安装包。

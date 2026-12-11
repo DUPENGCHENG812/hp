@@ -1,0 +1,941 @@
+{
+  "elapsed_s": 20.0,
+  "startup_ms": 2594.000000000051,
+  "channels": 128,
+  "cpu_percent": 35.78125,
+  "rss_mib": [
+    321.61,
+    329.23,
+    329.39,
+    329.59,
+    329.62,
+    329.58,
+    329.64,
+    329.73,
+    329.77,
+    329.82,
+    329.87,
+    329.93,
+    329.97,
+    330.02,
+    330.08,
+    330.12,
+    330.16,
+    330.21,
+    330.24,
+    330.28,
+    330.31
+  ],
+  "csv_queue_peak_sampled": 1,
+  "archive_queue_peak_sampled": 2,
+  "gui_delay_ms_mean_p95_max": [
+    4.575,
+    13.0,
+    44.0
+  ],
+  "runtime_sequence_delta": 40,
+  "diagnostics": [
+    {
+      "trend": [
+        2.773809523806189,
+        16.000000000076398,
+        61.99999999989814
+      ],
+      "render": [
+        6.261904761892029,
+        16.000000000076398,
+        77.99999999997453
+      ],
+      "event_delay": [
+        5.935000000034506,
+        25.0,
+        25.0
+      ],
+      "measurements_gui": [
+        5.150000000014643,
+        16.000000000076398,
+        16.000000000076398
+      ],
+      "acquisition": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "protection": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "refprop": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "sample": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "csv": [
+        0.40000000000190994,
+        0.0,
+        16.000000000076398
+      ],
+      "sample_period": [
+        500.0,
+        500.0,
+        500.0
+      ],
+      "protection_period": [
+        500.0,
+        500.0,
+        500.0
+      ]
+    },
+    {
+      "trend": 84,
+      "render": 42,
+      "event_delay": 200,
+      "measurements_gui": 40,
+      "acquisition": 40,
+      "protection": 40,
+      "stale": 0,
+      "refprop": 10,
+      "sample": 40,
+      "csv": 40,
+      "sample_period": 39,
+      "protection_period": 39
+    }
+  ],
+  "communications": {
+    "queue": 0,
+    "view_drops": 0,
+    "record": "recording",
+    "devices": {
+      "board:6df26f5fba015cbe8a774fd8964ce09b": {
+        "state": "unconfigured",
+        "timeouts": 0,
+        "reconnects": 0,
+        "response_ms": null,
+        "sweep_ms": null,
+        "channels": {}
+      },
+      "WT1806R": {
+        "state": "unconfigured",
+        "timeouts": 0,
+        "reconnects": 0,
+        "response_ms": null,
+        "sweep_ms": null,
+        "channels": {}
+      },
+      "LR8450": {
+        "state": "receiving",
+        "timeouts": 0,
+        "reconnects": 0,
+        "response_ms": 2.6609999999891443,
+        "sweep_ms": 395.76790000000983,
+        "channels": {
+          "CH1_1": {
+            "age_ms": 134.22400000000002,
+            "update_ms": 252.19309999965844,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_2": {
+            "age_ms": 111.78299999999999,
+            "update_ms": 251.96319999986372,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_3": {
+            "age_ms": 109.173,
+            "update_ms": 251.94250000004104,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_4": {
+            "age_ms": 189.96699999999998,
+            "update_ms": 395.89369999976043,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_5": {
+            "age_ms": 187.15300000000002,
+            "update_ms": 395.6041000001278,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_6": {
+            "age_ms": 184.53900000000002,
+            "update_ms": 395.28840000002674,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_7": {
+            "age_ms": 181.80599999999998,
+            "update_ms": 395.1802999999927,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_8": {
+            "age_ms": 179.21,
+            "update_ms": 386.7079999999987,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_9": {
+            "age_ms": 176.55100000000002,
+            "update_ms": 385.35209999963627,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_10": {
+            "age_ms": 173.917,
+            "update_ms": 385.02359999984037,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_11": {
+            "age_ms": 170.783,
+            "update_ms": 385.3288000000248,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_12": {
+            "age_ms": 167.75,
+            "update_ms": 385.97710000021834,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_13": {
+            "age_ms": 164.77100000000002,
+            "update_ms": 386.1994999997478,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_14": {
+            "age_ms": 161.798,
+            "update_ms": 386.8004999999357,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_15": {
+            "age_ms": 158.836,
+            "update_ms": 386.84310000007827,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_16": {
+            "age_ms": 155.48999999999998,
+            "update_ms": 387.35640000004423,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_17": {
+            "age_ms": 152.889,
+            "update_ms": 387.1713999997155,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_18": {
+            "age_ms": 150.076,
+            "update_ms": 386.7562000000362,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_19": {
+            "age_ms": 147.52599999999998,
+            "update_ms": 384.1265000000931,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_20": {
+            "age_ms": 144.887,
+            "update_ms": 378.0123999999887,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_21": {
+            "age_ms": 142.42,
+            "update_ms": 371.72830000008616,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_22": {
+            "age_ms": 139.774,
+            "update_ms": 370.1566000004277,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_23": {
+            "age_ms": 136.906,
+            "update_ms": 364.7141000001284,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_24": {
+            "age_ms": 131.335,
+            "update_ms": 365.30080000011367,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_25": {
+            "age_ms": 128.65699999999998,
+            "update_ms": 365.05680000027496,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_26": {
+            "age_ms": 125.51899999999999,
+            "update_ms": 365.3220000001056,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_27": {
+            "age_ms": 123.019,
+            "update_ms": 365.5418999996982,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_28": {
+            "age_ms": 120.235,
+            "update_ms": 365.46990000033475,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_29": {
+            "age_ms": 117.661,
+            "update_ms": 365.4130999998415,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_30": {
+            "age_ms": 114.366,
+            "update_ms": 366.3027999996302,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_31": {
+            "age_ms": 106.527,
+            "update_ms": 371.30660000002536,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_32": {
+            "age_ms": 103.94200000000001,
+            "update_ms": 370.9085000000414,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_33": {
+            "age_ms": 101.035,
+            "update_ms": 371.26030000035826,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_34": {
+            "age_ms": 98.013,
+            "update_ms": 371.15289999974266,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_35": {
+            "age_ms": 94.935,
+            "update_ms": 371.66690000003655,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_36": {
+            "age_ms": 91.83,
+            "update_ms": 371.73829999983354,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_37": {
+            "age_ms": 89.017,
+            "update_ms": 372.09600000005594,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_38": {
+            "age_ms": 86.478,
+            "update_ms": 372.21820000013395,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_39": {
+            "age_ms": 83.895,
+            "update_ms": 372.34440000020186,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_40": {
+            "age_ms": 80.82499999999999,
+            "update_ms": 372.5835999998708,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_41": {
+            "age_ms": 78.487,
+            "update_ms": 372.1101999999519,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_42": {
+            "age_ms": 75.767,
+            "update_ms": 372.4515999997493,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_43": {
+            "age_ms": 65.06099999999999,
+            "update_ms": 380.50509999993665,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_44": {
+            "age_ms": 62.486,
+            "update_ms": 380.4072000002634,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_45": {
+            "age_ms": 59.788000000000004,
+            "update_ms": 380.1837999999407,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_46": {
+            "age_ms": 57.284,
+            "update_ms": 379.91409999995085,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_47": {
+            "age_ms": 54.894999999999996,
+            "update_ms": 379.55409999995027,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_48": {
+            "age_ms": 52.352999999999994,
+            "update_ms": 379.57009999990987,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_49": {
+            "age_ms": 49.611000000000004,
+            "update_ms": 379.6225000000959,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_50": {
+            "age_ms": 46.864999999999995,
+            "update_ms": 380.02200000028097,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_51": {
+            "age_ms": 44.138,
+            "update_ms": 379.83889999986786,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_52": {
+            "age_ms": 41.552,
+            "update_ms": 379.67070000013337,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_53": {
+            "age_ms": 38.671,
+            "update_ms": 379.7191999997267,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_54": {
+            "age_ms": 35.655,
+            "update_ms": 380.09480000027906,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_55": {
+            "age_ms": 32.997,
+            "update_ms": 379.9976999998762,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_56": {
+            "age_ms": 30.446,
+            "update_ms": 379.9154000003,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_57": {
+            "age_ms": 27.799999999999997,
+            "update_ms": 380.2125000001979,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_58": {
+            "age_ms": 24.681,
+            "update_ms": 380.58449999971344,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_59": {
+            "age_ms": 22.023,
+            "update_ms": 380.5444000004172,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_60": {
+            "age_ms": 19.404,
+            "update_ms": 380.2491999999802,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_61": {
+            "age_ms": 16.272,
+            "update_ms": 380.6523000002926,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_62": {
+            "age_ms": 13.601,
+            "update_ms": 380.8193999998366,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_63": {
+            "age_ms": 10.705,
+            "update_ms": 380.86310000016965,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_64": {
+            "age_ms": 7.998999999999999,
+            "update_ms": 381.0364999999365,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_65": {
+            "age_ms": 4.947,
+            "update_ms": 378.5219000001234,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_66": {
+            "age_ms": 2.0860000000000003,
+            "update_ms": 378.6200999998073,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_67": {
+            "age_ms": 377.869,
+            "update_ms": 396.4464999999109,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_68": {
+            "age_ms": 375.062,
+            "update_ms": 396.69709999998304,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_69": {
+            "age_ms": 371.847,
+            "update_ms": 397.0543999998881,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_70": {
+            "age_ms": 369.234,
+            "update_ms": 397.0620999998573,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_71": {
+            "age_ms": 366.439,
+            "update_ms": 397.0636999997623,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_72": {
+            "age_ms": 358.427,
+            "update_ms": 402.0610000002307,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_73": {
+            "age_ms": 355.547,
+            "update_ms": 402.3806999998669,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_74": {
+            "age_ms": 353.151,
+            "update_ms": 402.1631000000525,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_75": {
+            "age_ms": 350.392,
+            "update_ms": 398.43299999984083,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_76": {
+            "age_ms": 347.443,
+            "update_ms": 398.80200000015975,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_77": {
+            "age_ms": 344.708,
+            "update_ms": 395.8926000000247,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_78": {
+            "age_ms": 341.67900000000003,
+            "update_ms": 395.2336000002106,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_79": {
+            "age_ms": 339.134,
+            "update_ms": 393.34859999962646,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_80": {
+            "age_ms": 336.36199999999997,
+            "update_ms": 387.142699999913,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_81": {
+            "age_ms": 333.81699999999995,
+            "update_ms": 386.9905999999901,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_82": {
+            "age_ms": 330.772,
+            "update_ms": 387.4534000001404,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_83": {
+            "age_ms": 327.88800000000003,
+            "update_ms": 387.71829999996044,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_84": {
+            "age_ms": 325.303,
+            "update_ms": 387.41739999977653,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_85": {
+            "age_ms": 322.29600000000005,
+            "update_ms": 387.6900000000205,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_86": {
+            "age_ms": 319.461,
+            "update_ms": 387.84720000012385,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_87": {
+            "age_ms": 316.88300000000004,
+            "update_ms": 387.4541999998655,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_88": {
+            "age_ms": 313.524,
+            "update_ms": 388.4445999997297,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_89": {
+            "age_ms": 306.645,
+            "update_ms": 392.5128999999288,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_90": {
+            "age_ms": 302.02000000000004,
+            "update_ms": 394.1453000002184,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_91": {
+            "age_ms": 298.98900000000003,
+            "update_ms": 394.86859999988155,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_92": {
+            "age_ms": 294.378,
+            "update_ms": 395.9602999998424,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_93": {
+            "age_ms": 289.00100000000003,
+            "update_ms": 399.4576000000052,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_94": {
+            "age_ms": 284.797,
+            "update_ms": 399.9837999999727,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_95": {
+            "age_ms": 281.19899999999996,
+            "update_ms": 401.2169999996331,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_96": {
+            "age_ms": 278.144,
+            "update_ms": 401.3872000000447,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_97": {
+            "age_ms": 275.502,
+            "update_ms": 401.74370000022464,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_98": {
+            "age_ms": 272.97900000000004,
+            "update_ms": 401.8651999999747,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_99": {
+            "age_ms": 270.181,
+            "update_ms": 401.74819999992906,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_100": {
+            "age_ms": 267.817,
+            "update_ms": 401.7527999999402,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_101": {
+            "age_ms": 264.957,
+            "update_ms": 401.95200000016484,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_102": {
+            "age_ms": 262.378,
+            "update_ms": 402.18529999992825,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_103": {
+            "age_ms": 259.779,
+            "update_ms": 402.0648999999139,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_104": {
+            "age_ms": 257.016,
+            "update_ms": 401.7672999998467,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_105": {
+            "age_ms": 254.523,
+            "update_ms": 401.58229999997275,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_106": {
+            "age_ms": 252.14399999999998,
+            "update_ms": 401.24169999990045,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_107": {
+            "age_ms": 249.54100000000003,
+            "update_ms": 401.17970000028436,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_108": {
+            "age_ms": 246.796,
+            "update_ms": 401.22870000004696,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_109": {
+            "age_ms": 244.083,
+            "update_ms": 401.2281999998777,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_110": {
+            "age_ms": 241.40800000000002,
+            "update_ms": 401.24199999991106,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_111": {
+            "age_ms": 238.783,
+            "update_ms": 401.0817999997016,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_112": {
+            "age_ms": 236.186,
+            "update_ms": 398.66470000015397,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_113": {
+            "age_ms": 233.64499999999998,
+            "update_ms": 398.87339999995675,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_114": {
+            "age_ms": 231.243,
+            "update_ms": 398.5907999999654,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_115": {
+            "age_ms": 228.31199999999998,
+            "update_ms": 398.7397000000783,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_116": {
+            "age_ms": 225.041,
+            "update_ms": 399.38960000017687,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_117": {
+            "age_ms": 222.578,
+            "update_ms": 399.47959999972227,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_118": {
+            "age_ms": 220.041,
+            "update_ms": 399.5743999998922,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_119": {
+            "age_ms": 217.361,
+            "update_ms": 399.6549000003142,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_120": {
+            "age_ms": 214.48700000000002,
+            "update_ms": 394.6603999997933,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_121": {
+            "age_ms": 211.822,
+            "update_ms": 394.9188999999933,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_122": {
+            "age_ms": 209.112,
+            "update_ms": 394.9831999998423,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_123": {
+            "age_ms": 206.289,
+            "update_ms": 395.31570000008287,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_124": {
+            "age_ms": 203.708,
+            "update_ms": 395.5058999999892,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_125": {
+            "age_ms": 201.065,
+            "update_ms": 395.0449999997545,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_126": {
+            "age_ms": 198.094,
+            "update_ms": 395.5504000000474,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_127": {
+            "age_ms": 195.365,
+            "update_ms": 395.69639999990613,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_128": {
+            "age_ms": 192.686,
+            "update_ms": 395.84130000002915,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          }
+        }
+      },
+      "Simulation": {
+        "state": "disconnected",
+        "timeouts": 0,
+        "reconnects": 0,
+        "response_ms": null,
+        "sweep_ms": null,
+        "channels": {}
+      }
+    }
+  },
+  "protection": [],
+  "csv_error": "",
+  "archive": {
+    "rows": 6887,
+    "distinct_sample_ids": 6887,
+    "missing_received_at": 0,
+    "phases": {
+      "events": "verified",
+      "raw": "verified",
+      "calculated": "verified"
+    },
+    "verified_segments": 3,
+    "staging_bytes": 2774288,
+    "parquet_bytes": 220224
+  },
+  "requests": 7061,
+  "csv_rows": 5120,
+  "csv_frames": 40,
+  "csv_invalid": 0,
+  "csv_duplicate_keys": 0,
+  "csv_frames_by_row_count": {
+    "128": 40
+  }
+}

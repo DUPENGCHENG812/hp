@@ -1,4 +1,4 @@
-"""Real Qt plus a local synthetic LR8450 server. No field device is contacted."""
+﻿"""Real Qt plus a local synthetic LR8450 server. No field device is contacted."""
 
 import argparse
 from collections import Counter
@@ -221,7 +221,7 @@ if __name__ == "__main__":
     parser.add_argument("--archive", action="store_true")
     parser.add_argument("--allow-communication-faults", action="store_true")
     parser.add_argument("--seconds", default=15, type=int)
-    parser.add_argument("--channels", default=64, type=int, choices=(16, 32, 64))
+    parser.add_argument("--channels", default=64, type=int, choices=(16, 32, 64, 128))
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--screenshot", type=Path)
     parser.add_argument("--diagnostic-view", action="store_true")

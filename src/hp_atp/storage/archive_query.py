@@ -188,9 +188,9 @@ def trend_query(db, archive, selection, bucket_ms):
                 SELECT d.*, epoch_ms(observed_at) // ? AS pixel
                 {source} AND kind IN ('raw', 'calculated', 'status')
             ), ranked AS (
-                SELECT *, row_number() OVER (PARTITION BY run_id, measurement_id, pixel, valid
+                SELECT *, row_number() OVER (PARTITION BY run_id, config_id, measurement_id, pixel, valid
                    ORDER BY value_si ASC NULLS LAST, observed_at, sequence) AS low,
-                row_number() OVER (PARTITION BY run_id, measurement_id, pixel, valid
+                row_number() OVER (PARTITION BY run_id, config_id, measurement_id, pixel, valid
                    ORDER BY value_si DESC NULLS LAST, observed_at DESC, sequence DESC) AS high
                 FROM data
             )

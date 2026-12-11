@@ -5,6 +5,7 @@ from math import isnan
 import pytest
 
 from hp_atp.gui.archive_page import history_capacity, history_display, history_metadata, history_series
+from hp_atp.models.circuit_analysis import Formula
 
 
 def test_history_display_separates_absolute_temperature_from_difference():
@@ -22,6 +23,12 @@ def test_history_display_prefers_archived_configuration_metadata():
         "formula:superheat", "K", {"name": "過熱度", "unit": "K", "kind": "formula", "delta": True})
     assert unit == "K" and delta is True and transform(5) == 5
     unit, transform, delta = history_display(
+        "formula:absolute", "K", {"name": "Abs", "unit": "K", "kind": "formula", "delta": False})
+    assert unit == "K" and delta is False and transform(300.0) == 300.0
+    unit, transform, delta = history_display(
+        "formula:absolute_c", "K", {"name": "Abs C", "unit": "°C", "kind": "formula", "delta": False})
+    assert unit == "°C" and delta is False and transform(300.0) == pytest.approx(26.85)
+    unit, transform, delta = history_display(
         "sa_temperature", "K", {"name": "SA 温度", "unit": "°C", "kind": "temperature", "delta": False})
     assert unit == "°C" and delta is False
     assert transform(300.0) == pytest.approx(26.85)
@@ -38,7 +45,10 @@ def test_history_metadata_reads_configs_and_ignores_legacy_shapes():
                 {"id": "cfg-1", "values": {"registry": {
                     "items": [{"id": "high", "name": "高圧", "unit": "Pa", "display_unit": "MPa(a)",
                                "kind": "pressure"}],
-                    "analysis": {"formulas": [{"key": "superheat", "name": "過熱度", "unit": "K"}]},
+                    "analysis": {"formulas": [
+                        {"key": "superheat", "name": "過熱度", "unit": "K", "difference": True},
+                        {"key": "temperature", "name": "温度", "unit": "K", "difference": False},
+                    ]},
                 }}},
                 {"id": "cfg-2", "values": {"registry": {
                     "items": [{"id": "high", "name": "高圧", "unit": "Pa", "display_unit": "kPa",
@@ -52,6 +62,8 @@ def test_history_metadata_reads_configs_and_ignores_legacy_shapes():
     assert metadata[("run-1", "cfg-1", "high")]["unit"] == "MPa(a)"
     assert metadata[("run-1", "cfg-2", "high")]["unit"] == "kPa"
     assert metadata[("run-1", "cfg-1", "superheat")]["delta"] is True
+    assert metadata[("run-1", "cfg-1", "temperature")]["delta"] is False
+    assert metadata[("run-1", "cfg-2", "high")]["unit"] == "kPa"
 
 
 def test_history_series_keeps_invalid_rows_as_nan():
@@ -70,6 +82,14 @@ def test_unknown_unit_pairs_keep_the_source_label():
     unit, transform, _ = history_display("rpm", "rpm", {"unit": "kg/h"})
     assert unit == "rpm"
     assert transform(950) == 950
+
+
+def test_formula_difference_is_an_explicit_attribute():
+    delta = Formula("過熱度", "a - b", "K", "sh_custom", difference=True)
+    absolute = Formula("温度", "a", "K", "absolute", difference=False)
+    assert delta.difference is True and absolute.difference is False
+    with pytest.raises(Exception):
+        Formula("bad", "a", "K", "bad", difference="yes")
 
 
 def test_history_capacity_counts_inserted_nan_gaps():

@@ -1,0 +1,365 @@
+{
+  "elapsed_s": 20.014999999999873,
+  "startup_ms": 2922.0000000000255,
+  "channels": 32,
+  "cpu_percent": 19.750811891081813,
+  "rss_mib": [
+    317.08,
+    322.92,
+    323.09,
+    323.1,
+    323.11,
+    323.07,
+    323.09,
+    323.09,
+    323.09,
+    323.14,
+    323.2,
+    323.2,
+    323.21,
+    323.23,
+    323.25,
+    323.32,
+    323.32,
+    323.34,
+    323.34,
+    323.36,
+    323.38
+  ],
+  "csv_queue_peak_sampled": 1,
+  "archive_queue_peak_sampled": 2,
+  "gui_delay_ms_mean_p95_max": [
+    3.621,
+    13.0,
+    137.0
+  ],
+  "runtime_sequence_delta": 40,
+  "diagnostics": [
+    {
+      "trend": [
+        2.1627906976708653,
+        14.99999999987267,
+        47.000000000025466
+      ],
+      "render": [
+        5.790697674413867,
+        16.000000000076398,
+        77.99999999997453
+      ],
+      "event_delay": [
+        4.154999999971096,
+        8.999999999923602,
+        55.99999999994907
+      ],
+      "measurements_gui": [
+        0.7804878048817755,
+        0.0,
+        16.000000000076398
+      ],
+      "acquisition": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "protection": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "refprop": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "sample": [
+        1.1750000000006366,
+        0.0,
+        47.000000000025466
+      ],
+      "csv": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "sample_period": [
+        500.0,
+        500.0,
+        500.0
+      ],
+      "protection_period": [
+        500.0,
+        500.0,
+        500.0
+      ]
+    },
+    {
+      "trend": 86,
+      "render": 43,
+      "event_delay": 200,
+      "measurements_gui": 41,
+      "acquisition": 40,
+      "protection": 40,
+      "stale": 0,
+      "refprop": 10,
+      "sample": 40,
+      "csv": 40,
+      "sample_period": 39,
+      "protection_period": 39
+    }
+  ],
+  "communications": {
+    "queue": 0,
+    "view_drops": 0,
+    "record": "recording",
+    "devices": {
+      "board:6df26f5fba015cbe8a774fd8964ce09b": {
+        "state": "unconfigured",
+        "timeouts": 0,
+        "reconnects": 0,
+        "response_ms": null,
+        "sweep_ms": null,
+        "channels": {}
+      },
+      "WT1806R": {
+        "state": "unconfigured",
+        "timeouts": 0,
+        "reconnects": 0,
+        "response_ms": null,
+        "sweep_ms": null,
+        "channels": {}
+      },
+      "LR8450": {
+        "state": "receiving",
+        "timeouts": 0,
+        "reconnects": 0,
+        "response_ms": 2.7715000001080625,
+        "sweep_ms": 153.1992000000173,
+        "channels": {
+          "CH1_1": {
+            "age_ms": 141.06099999999998,
+            "update_ms": 253.84170000006634,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_2": {
+            "age_ms": 136.55200000000002,
+            "update_ms": 254.2182000001958,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_3": {
+            "age_ms": 133.52,
+            "update_ms": 250.32800000008137,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_4": {
+            "age_ms": 128.727,
+            "update_ms": 247.4411000002874,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_5": {
+            "age_ms": 122.946,
+            "update_ms": 249.92089999977907,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_6": {
+            "age_ms": 115.929,
+            "update_ms": 251.23589999975593,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_7": {
+            "age_ms": 113.276,
+            "update_ms": 250.1988000003621,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_8": {
+            "age_ms": 101.0,
+            "update_ms": 250.28489999976955,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_9": {
+            "age_ms": 97.932,
+            "update_ms": 251.0004000000663,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_10": {
+            "age_ms": 89.198,
+            "update_ms": 251.1741999996957,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_11": {
+            "age_ms": 86.634,
+            "update_ms": 250.9291999999732,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_12": {
+            "age_ms": 80.076,
+            "update_ms": 251.68759999996837,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_13": {
+            "age_ms": 75.35600000000001,
+            "update_ms": 249.7627000002467,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_14": {
+            "age_ms": 71.284,
+            "update_ms": 250.9027999999489,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_15": {
+            "age_ms": 68.65599999999999,
+            "update_ms": 250.89969999999084,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_16": {
+            "age_ms": 62.099000000000004,
+            "update_ms": 251.76050000027317,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_17": {
+            "age_ms": 57.419,
+            "update_ms": 250.7353000000876,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_18": {
+            "age_ms": 53.566,
+            "update_ms": 250.89370000023337,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_19": {
+            "age_ms": 50.98,
+            "update_ms": 250.87549999989278,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_20": {
+            "age_ms": 44.956999999999994,
+            "update_ms": 251.2626999996428,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_21": {
+            "age_ms": 33.556999999999995,
+            "update_ms": 256.4860000002227,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_22": {
+            "age_ms": 30.674,
+            "update_ms": 256.95470000027854,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_23": {
+            "age_ms": 23.352999999999998,
+            "update_ms": 260.1175999998304,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_24": {
+            "age_ms": 20.585,
+            "update_ms": 260.6652999998005,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_25": {
+            "age_ms": 17.572,
+            "update_ms": 260.6721000001926,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_26": {
+            "age_ms": 9.849,
+            "update_ms": 261.2205000000358,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_27": {
+            "age_ms": 6.878,
+            "update_ms": 256.3688000000184,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_28": {
+            "age_ms": 4.084,
+            "update_ms": 256.2710999995943,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_29": {
+            "age_ms": 1.0510000000000002,
+            "update_ms": 253.25259999999616,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_30": {
+            "age_ms": 251.61099999999996,
+            "update_ms": 250.49669999998514,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_31": {
+            "age_ms": 247.637,
+            "update_ms": 250.77849999979662,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_32": {
+            "age_ms": 244.51899999999998,
+            "update_ms": 251.27010000005612,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          }
+        }
+      },
+      "Simulation": {
+        "state": "disconnected",
+        "timeouts": 0,
+        "reconnects": 0,
+        "response_ms": null,
+        "sweep_ms": null,
+        "channels": {}
+      }
+    }
+  },
+  "protection": [],
+  "csv_error": "",
+  "archive": {
+    "rows": 2548,
+    "distinct_sample_ids": 2548,
+    "missing_received_at": 0,
+    "phases": {
+      "events": "verified",
+      "raw": "verified",
+      "calculated": "verified"
+    },
+    "verified_segments": 3,
+    "staging_bytes": 1157837,
+    "parquet_bytes": 91024
+  },
+  "requests": 2622,
+  "csv_rows": 1280,
+  "csv_frames": 40,
+  "csv_invalid": 0,
+  "csv_duplicate_keys": 0,
+  "csv_frames_by_row_count": {
+    "32": 40
+  }
+}

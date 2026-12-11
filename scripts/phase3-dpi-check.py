@@ -1,0 +1,80 @@
+"""Check button reachability, text fit and window geometry under a DPI scale factor."""
+
+import argparse
+import json
+import os
+from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtWidgets import QApplication
+
+from hp_atp.communication.mock_client import MockClient
+from hp_atp.core.config_manager import ConfigManager
+from hp_atp.core.simulation_session import SimulationSession
+from hp_atp.gui.main_window import MainWindow
+from hp_atp.simulation.config import SimulationConfig
+
+
+def run(args):
+    app = QApplication([])
+    cwd = Path.cwd()
+    with TemporaryDirectory(prefix="thermolab-dpi-") as folder:
+        root = Path(folder)
+        os.chdir(root)
+        window = MainWindow(replace(ConfigManager.defaults(), data_directory=str(root / "records")),
+                            SimulationSession(MockClient(SimulationConfig.load())), root / "refprop.json")
+        try:
+            window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+            window.resize(args.width, args.height)
+            window.show()
+            for _ in range(30):
+                app.processEvents()
+            window.refresh()
+            for _ in range(10):
+                app.processEvents()
+            failures = []
+            checks = {}
+
+            def inside(name, widget):
+                rect = widget.geometry()
+                top_left = widget.mapTo(window, QPoint(0, 0))
+                bottom_right = widget.mapTo(window, QPoint(widget.width() - 1, widget.height() - 1))
+                visible = widget.isVisibleTo(window) and top_left.x() >= 0 and top_left.y() >= 0 \
+                    and bottom_right.x() < window.width() and bottom_right.y() < window.height()
+                text = widget.text() if hasattr(widget, "text") else ""
+                fits = widget.width() >= widget.fontMetrics().horizontalAdvance(text) + 4 if text else True
+                checks[name] = {"visible": visible, "text_fits": fits, "width": widget.width()}
+                if not visible or not fits:
+                    failures.append(name)
+
+            for name in ("simulation_button", "mode_selector", "estop_button", "test_button"):
+                inside(name, getattr(window, name))
+            for key in ("measurement_summary", "trend"):
+                widget = window.home.measurement_summary if key == "measurement_summary" else window.home.trend
+                inside(key, widget)
+            if window.home.measurement_summary.viewport().height() < 60:
+                failures.append("measurement_height")
+            report = {"width": args.width, "height": args.height, "dpi": args.dpi,
+                      "window": [window.width(), window.height()],
+                      "device_pixel_ratio": window.devicePixelRatioF(),
+                      "checks": checks, "failures": failures}
+            output = Path(args.output)
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+            print(json.dumps(report, ensure_ascii=False))
+            return 0 if not failures else 1
+        finally:
+            window.close()
+            app.processEvents()
+            os.chdir(cwd)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--width", type=int, default=1366)
+    parser.add_argument("--height", type=int, default=768)
+    parser.add_argument("--dpi", type=int, default=100)
+    parser.add_argument("--output", type=Path, required=True)
+    raise SystemExit(run(parser.parse_args()))

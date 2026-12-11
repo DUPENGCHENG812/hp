@@ -1,0 +1,270 @@
+{
+  "elapsed_s": 20.014999999999873,
+  "startup_ms": 3250.0,
+  "channels": 16,
+  "cpu_percent": 14.988758431176713,
+  "rss_mib": [
+    318.5,
+    324.51,
+    324.7,
+    324.7,
+    324.88,
+    324.84,
+    324.84,
+    324.85,
+    324.86,
+    324.89,
+    324.89,
+    324.9,
+    324.9,
+    324.91,
+    324.91,
+    324.93,
+    324.94,
+    324.95,
+    324.95,
+    324.96,
+    324.97,
+    324.98
+  ],
+  "csv_queue_peak_sampled": 1,
+  "archive_queue_peak_sampled": 2,
+  "gui_delay_ms_mean_p95_max": [
+    2.98,
+    12.0,
+    75.0
+  ],
+  "runtime_sequence_delta": 40,
+  "diagnostics": [
+    {
+      "trend": [
+        2.7441860465154773,
+        16.000000000076398,
+        63.00000000010186
+      ],
+      "render": [
+        5.4883720930309545,
+        16.000000000076398,
+        94.00000000005093
+      ],
+      "event_delay": [
+        3.7999999999688043,
+        8.999999999923602,
+        39.99999999987267
+      ],
+      "measurements_gui": [
+        0.7560975609743675,
+        0.0,
+        16.000000000076398
+      ],
+      "acquisition": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "protection": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "refprop": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "sample": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "csv": [
+        0.40000000000190994,
+        0.0,
+        16.000000000076398
+      ],
+      "sample_period": [
+        500.0,
+        500.0,
+        500.0
+      ],
+      "protection_period": [
+        500.0,
+        500.0,
+        500.0
+      ]
+    },
+    {
+      "trend": 86,
+      "render": 43,
+      "event_delay": 200,
+      "measurements_gui": 41,
+      "acquisition": 40,
+      "protection": 40,
+      "stale": 0,
+      "refprop": 10,
+      "sample": 40,
+      "csv": 40,
+      "sample_period": 39,
+      "protection_period": 39
+    }
+  ],
+  "communications": {
+    "queue": 0,
+    "view_drops": 0,
+    "record": "recording",
+    "devices": {
+      "board:6df26f5fba015cbe8a774fd8964ce09b": {
+        "state": "unconfigured",
+        "timeouts": 0,
+        "reconnects": 0,
+        "response_ms": null,
+        "sweep_ms": null,
+        "channels": {}
+      },
+      "WT1806R": {
+        "state": "unconfigured",
+        "timeouts": 0,
+        "reconnects": 0,
+        "response_ms": null,
+        "sweep_ms": null,
+        "channels": {}
+      },
+      "LR8450": {
+        "state": "receiving",
+        "timeouts": 0,
+        "reconnects": 0,
+        "response_ms": 2.757700000074692,
+        "sweep_ms": 77.94220000005225,
+        "channels": {
+          "CH1_1": {
+            "age_ms": 221.06799999999998,
+            "update_ms": 250.80389999993713,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_2": {
+            "age_ms": 207.846,
+            "update_ms": 251.3517000002139,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_3": {
+            "age_ms": 186.878,
+            "update_ms": 251.1254999999437,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_4": {
+            "age_ms": 183.815,
+            "update_ms": 251.55670000003738,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_5": {
+            "age_ms": 180.005,
+            "update_ms": 250.16740000000937,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_6": {
+            "age_ms": 177.468,
+            "update_ms": 250.04449999960343,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_7": {
+            "age_ms": 174.897,
+            "update_ms": 249.43989999974292,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_8": {
+            "age_ms": 171.33599999999998,
+            "update_ms": 250.1827000000958,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_9": {
+            "age_ms": 168.797,
+            "update_ms": 250.01639999982217,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_10": {
+            "age_ms": 166.22500000000002,
+            "update_ms": 249.73539999973582,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_11": {
+            "age_ms": 160.696,
+            "update_ms": 251.53299999965384,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_12": {
+            "age_ms": 157.993,
+            "update_ms": 251.17230000023483,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_13": {
+            "age_ms": 154.93599999999998,
+            "update_ms": 250.53059999981997,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_14": {
+            "age_ms": 152.087,
+            "update_ms": 250.86229999988063,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_15": {
+            "age_ms": 149.225,
+            "update_ms": 250.86479999981748,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_16": {
+            "age_ms": 146.30499999999998,
+            "update_ms": 250.6482000003416,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          }
+        }
+      },
+      "Simulation": {
+        "state": "disconnected",
+        "timeouts": 0,
+        "reconnects": 0,
+        "response_ms": null,
+        "sweep_ms": null,
+        "channels": {}
+      }
+    }
+  },
+  "protection": [],
+  "csv_error": "",
+  "archive": {
+    "rows": 1277,
+    "distinct_sample_ids": 1277,
+    "missing_received_at": 0,
+    "phases": {
+      "events": "verified",
+      "raw": "verified",
+      "calculated": "verified"
+    },
+    "verified_segments": 3,
+    "staging_bytes": 685277,
+    "parquet_bytes": 56111
+  },
+  "requests": 1312,
+  "csv_rows": 640,
+  "csv_frames": 40,
+  "csv_invalid": 0,
+  "csv_duplicate_keys": 0,
+  "csv_frames_by_row_count": {
+    "16": 40
+  }
+}

@@ -1,4 +1,4 @@
-﻿from dataclasses import replace
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -48,6 +48,24 @@ def test_history_filters_and_wide_statistics(recording):
                          ("value_si",)).fetchall() == []
     assert len(query_plan(archive, view)[0]) == 1
     assert not query_plan(archive, replace(view, start=utc(BASE + timedelta(days=1))))[0]
+
+
+def test_trend_bucket_keeps_extremes_per_config_version(tmp_path):
+    writer = ArchiveWriter(tmp_path / "archive", DEFAULT_PROJECT, {"name": "synthetic"}, "SIMULATION", BASE)
+
+    def row(value):
+        return {"kind": "raw", "measurement_id": "temp", "unit_si": "K", "value_si": value,
+                "device_id": "fixture", "source": "SIMULATED", "valid": True}
+
+    writer.submit("rows", BASE, [row(5)])
+    writer.submit("config", BASE + timedelta(milliseconds=1), {"purpose": "second-version"})
+    writer.submit("rows", BASE + timedelta(milliseconds=2), [row(9)])
+    run = writer.finish(BASE + timedelta(seconds=1)).result(10)
+    archive = Archive(tmp_path / "archive")
+    with analytics() as db:
+        trend = trend_query(db, archive, HistoryFilter(run_ids=(run,)), 10000).fetchall()
+    assert len({item[1] for item in trend}) == 2
+    assert {item[4] for item in trend} >= {5.0, 9.0}
 
 
 def test_stable_intervals_and_exports(recording, tmp_path):
