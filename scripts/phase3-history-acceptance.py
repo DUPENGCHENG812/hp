@@ -161,6 +161,20 @@ def run(args):
             wait(app, lambda: not page.work, 30)
             pump(app, 0.3)
             capture(window, args.output, "storage-summary", meta, (1920, 1080))
+            from PySide6.QtWidgets import QFileDialog
+            page.tabs.setCurrentIndex(1)
+            page.output.setCurrentIndex(0)
+            page.filters["測定 ID"].setText("high")
+            exported = root / "export.csv"
+            original = QFileDialog.getSaveFileName
+            QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: (str(exported), "CSV (*.csv)"))
+            try:
+                page.save_export()
+                wait(app, lambda: not page.work, 30)
+            finally:
+                QFileDialog.getSaveFileName = original
+            assert exported.exists() and exported.stat().st_size > 0, "export did not produce a file"
+            assert "行" in page.message.text(), page.message.text()
             print("history rows:", len(page.history_trend.curves), "curves; screenshot output:", args.output)
         finally:
             window.close()

@@ -1,4 +1,4 @@
-# Phase 3 验收记录
+﻿# Phase 3 验收记录
 
 基线：GitHub main `a3833d6`，本轮修复后为 `main` 最新提交。  
 状态分级：**源码实现**、**自动化测试通过**、**实际 Windows 验收通过** 三者分别标注；未执行项目明确写为未验证，不以代码存在代替验收。
@@ -118,7 +118,7 @@ Phase 3 的源码实现与自动化测试主体完成；3G 的交互细化、3H�
 | 降采样跨 ConfigVersion | 通过 | `trend_query` 按 `config_id` 分区；`test_trend_bucket_keeps_extremes_per_config_version` |
 | 3G 测点选择/搜索/分组/多选/收藏 | 通过（源码+单测） | `choose_measurements`；`tests/test_gui.py`/归档测试；截图 `phase3-history-search` |
 | 3G UUID 隐藏/详情复制 | 通过（源码+单测） | 查询表 8 位显示、双击详情；`phase3-history-search` 截图 |
-| 3G 导出 GUI | 部分通过 | 复用既有 `export`/`Cancellation`/进度；本轮未逐按钮人工验收 |
+| 3G 导出 GUI | 通过（成功路径） | 验收脚本自动调用 `save_export` 并断言 CSV 文件与“行を出力しました”提示；取消路径复用既有 `Cancellation` |
 | 3H 容量统计/保留/OneDrive/版本页 | 通过（源码+单测） | `tests/test_storage_summary.py`；截图 `phase3-storage-summary` |
 | 16/32/64/128 压力测试 | 通过 | `docs/validation/phase3-gui-stress-{16,32,64,128}.json` |
 | 分辨率×DPI 可操作性 | 9/9 通过 | `docs/validation/phase3-dpi-*.json`；`scripts/phase3-dpi-check.py` |
