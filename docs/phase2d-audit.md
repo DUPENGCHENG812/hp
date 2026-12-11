@@ -52,6 +52,12 @@ QT_QPA_PLATFORM=offscreen python scripts/phase2d-gui-acceptance.py --seconds 361
 QT_QPA_PLATFORM=offscreen python scripts/benchmark-phase2.py --archive --seconds 3610 --channels 64 --output /tmp/phase2d-logger.json
 ```
 
+## Windows 离线发布与桌面验收
+
+Windows x64 CI 已构建离线 ZIP 与 Inno Setup EXE。禁用外部网络后，使用外部 TCP 探针确认隔离，分别重新验证安装、Qt 启动、SQLite / DuckDB / Parquet 写读和升级文件校验。EXE 启动时环境 PATH 不含已安装的 Python。Windows 回归测试中修复了模拟 Logger 断言读取了尚未应用的接收快照的竞态。测试等待运行缓存应用该样本后再核对，采集与保护参数无需调整。[Windows 构建与安装包](https://github.com/DUPENGCHENG812/hp/actions/runs/48702104333)
+
+在 1366×768 和 1920×1080、96 逻辑 DPI、100% 显示缩放下启动实际 Qt 应用。截图覆盖项目历史、定常区间、查询、历史趋势和备份，数据均来自 Simulation。[GUI 截图](screenshots/README.md)
+
 ## 尚待实际环境确认
 
 实际 Logger 和其他现场设备、公司 NAS、许可版 REFPROP、Windows 公司电脑及物理断电下的设备和文件系统行为需要现场验证。Logger 未提供设备测量时间时仅保留 PC 接收时间。已归档公式重算使用直接测点的精确时标匹配；嵌套公式及异步 REFPROP 自定义状态点的完整离线重放尚未实现。实验软件仍保留 Hardware 仅监测及记录的控制限制。
