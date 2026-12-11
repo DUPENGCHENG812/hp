@@ -31,6 +31,7 @@ class TrendChart(pg.GraphicsLayoutWidget):
     cursor_moved = Signal(object, bool)
     maximize_requested = Signal()
     event_clicked = Signal(object)
+    legend_clicked = Signal(object)
 
     def __init__(self, time_label: str, *, compact=False) -> None:
         super().__init__()
@@ -69,6 +70,8 @@ class TrendChart(pg.GraphicsLayoutWidget):
         else:
             self.time_axis.setLabel(self.time_label, color=theme.MUTED)
         self.plot.addLegend(labelTextColor=theme.TEXT, offset=(8, 8), labelTextSize="9pt")
+        self.plot.legend.sigSampleClicked.connect(
+            lambda sample: self.legend_clicked.emit(getattr(sample, "item", sample)))
         self.stability_regions = tuple(
             pg.LinearRegionItem(brush=pg.mkBrush(*color), pen=pg.mkPen(None), movable=False)
             for color in ((22, 99, 200, 20), (0, 140, 70, 42))
@@ -409,6 +412,7 @@ class TrendPage(QWidget):
         self.graph.cursor_moved.connect(self.hover)
         self.graph.maximize_requested.connect(self.maximize_requested.emit)
         self.graph.event_clicked.connect(self.show_event)
+        self.graph.legend_clicked.connect(self.toggle_curve)
         self.plots = {}
         self.curves = {}
         if profile := self.read_setting(self.profile_key):
@@ -562,6 +566,13 @@ class TrendPage(QWidget):
         self.events = TrendEventStore()
         self.graph.event_signature = None
         self.invalidate()
+
+    def toggle_curve(self, item):
+        """Hide or show the curve whose legend sample was clicked."""
+        for curve in self.curves.values():
+            if curve is item:
+                curve.setVisible(not curve.isVisible())
+                return
 
     def update_references(self):
         for view, line in self.references:
@@ -823,6 +834,7 @@ class TrendPage(QWidget):
         self.graph.cursor_moved.connect(self.hover)
         self.graph.maximize_requested.connect(self.maximize_requested.emit)
         self.graph.event_clicked.connect(self.show_event)
+        self.graph.legend_clicked.connect(self.toggle_curve)
         if previous.compact:
             self.empty.setParent(self.graph.viewport())
         self.readout.setParent(self.graph.viewport())

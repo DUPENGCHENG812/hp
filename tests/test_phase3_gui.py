@@ -71,6 +71,27 @@ def test_monitor_tabs_expose_control_protection_and_stability(tmp_path):
         app.processEvents()
 
 
+def test_legend_click_toggles_curve_visibility(tmp_path):
+    from time import time
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(ConfigManager.defaults(), SimulationSession(MockClient(SimulationConfig.load())),
+                        tmp_path / "refprop.json")
+    try:
+        trend = window.trend
+        trend.buffer.append("high", time(), 1.0)
+        trend.draw()
+        curve = trend.curves["high"]
+        assert curve.isVisible()
+        trend.toggle_curve(curve)
+        assert not curve.isVisible()
+        trend.toggle_curve(curve)
+        assert curve.isVisible()
+    finally:
+        window.close()
+        app.processEvents()
+
+
 def test_airflow_range_marks_out_of_calibration_values():
     formula = airflow_formula("sa_fan", "rpm / 2")
     with pytest.raises(ValueError, match="airflow_out_of_range"):
