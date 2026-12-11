@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QLineEdit,
+    QPlainTextEdit,
     QPushButton,
     QSplitter,
     QTableWidget,
@@ -33,6 +34,7 @@ from PySide6.QtWidgets import (
 )
 
 from hp_atp.storage.archive import Archive, atomic_json, utc
+from hp_atp.storage.archive_analysis import recalculate_formula
 from hp_atp.storage.archive_maintenance import (
     backup,
     import_legacy,
@@ -169,6 +171,7 @@ class ArchivePage(QWidget):
         self.root = Path(self.preferences.root).expanduser().resolve()
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="archive-workspace")
         self.work = None
+        self.projects = {}
         self.token = None
         self.progress = None
 
@@ -181,6 +184,7 @@ class ArchivePage(QWidget):
         actions.addWidget(QLabel("プロジェクト"))
         actions.addWidget(self.project, 1)
         actions.addWidget(button("新規プロジェクト", self.new_project))
+        actions.addWidget(button("名称・備考の編集", self.edit_project))
         actions.addWidget(button("更新", self.refresh))
         actions.addWidget(button("処理を取消", self.cancel))
         layout.addLayout(actions)
@@ -206,7 +210,8 @@ class ArchivePage(QWidget):
         commands = QHBoxLayout()
         commands.addWidget(button("選択プロジェクトで記録", self.activate_project))
         commands.addWidget(button("記録中の条件を切替", self.new_condition))
-        commands.addWidget(button("選択した実験の定常区間を追加・修正", self.new_interval))
+        commands.addWidget(button("定常区間を追加・修正", self.new_interval))
+        commands.addWidget(button("保存済み演算式を再計算", self.recalculate))
         commands.addStretch()
         layout.addLayout(commands)
         splitter = QSplitter(Qt.Orientation.Vertical)
@@ -228,6 +233,7 @@ class ArchivePage(QWidget):
             self.configs.setColumnWidth(index, width)
         self.context.addTab(self.conditions, "運転条件")
         self.context.addTab(self.intervals, "定常区間")
+        self.configs.itemDoubleClicked.connect(lambda *_: self.read_config())
         self.context.addTab(self.configs, "構成バージョン")
         splitter.addWidget(self.context)
         splitter.setSizes([360, 200])
@@ -403,6 +409,7 @@ class ArchivePage(QWidget):
 
         def finished(data):
             projects, records, capacity = data
+            self.projects = {item["id"]: item for item in projects}
             self.project.blockSignals(True)
             self.project.clear()
             self.project.addItem("全プロジェクト", "")
@@ -431,6 +438,17 @@ class ArchivePage(QWidget):
         if values and values.get("name"):
             self.launch(lambda _: Archive(self.root).project(values["name"], values.get("notes", "")),
                         lambda item: self.message.setText(f"{item['name']} を作成しました。"))
+
+    def edit_project(self):
+        identifier = self.project.currentData()
+        if not identifier or identifier not in self.projects:
+            self.message.setText("プロジェクトを 1 件選択してください。")
+            return
+        values = edit_values(self, "プロジェクトの編集", {"name": "名称", "notes": "備考"},
+                             self.projects[identifier])
+        if values and values.get("name"):
+            self.launch(lambda _: Archive(self.root).rename_project(identifier, values["name"], values.get("notes", "")),
+                        lambda project: self.message.setText(f"{project['name']} を更新しました。"))
 
     def activate_project(self):
         runtime = self.runtime()
@@ -482,6 +500,9 @@ class ArchivePage(QWidget):
                     for table_name in tables]
 
         def render(data):
+            if ids != get_selection(self.runs):
+                self.read_run()
+                return
             conditions, intervals, configs = data
             set_rows(self.conditions, [(item["id"], (item["values"].get("name"), local_time(item["start"]),
                      local_time(item["end"]), json.dumps(item["values"], ensure_ascii=False))) for item in conditions])
@@ -492,6 +513,43 @@ class ArchivePage(QWidget):
                                     for item in configs])
 
         self.launch(load, render, refresh_after=False, display=False)
+
+    def read_config(self):
+        identifiers = get_selection(self.configs)
+        if not identifiers:
+            return
+
+        def load(_):
+            archive = Archive(self.root)
+            current = archive.get("configs", identifiers[0])
+            previous = archive.get("configs", current["previous"]) if current["previous"] else None
+            return current, previous
+
+        def render(data):
+            current, previous = data
+            dialog = QDialog(self)
+            dialog.setWindowTitle("構成バージョンの詳細")
+            layout = QVBoxLayout(dialog)
+            text = QPlainTextEdit(json.dumps({"current": current, "previous": previous}, ensure_ascii=False, indent=2))
+            text.setReadOnly(True)
+            layout.addWidget(text)
+            dialog.resize(700, 480)
+            dialog.exec()
+
+        self.launch(load, render, refresh_after=False)
+
+    def recalculate(self):
+        runs, configs = get_selection(self.runs), get_selection(self.configs)
+        if len(runs) != 1 or len(configs) != 1:
+            self.message.setText("実験と構成バージョンを各 1 件選択してください。")
+            return
+        key, accepted = QInputDialog.getText(self, "保存済み演算式を再計算", "演算式の ID")
+        if accepted and key.strip():
+            selection = self.selection()
+            self.launch(lambda token: recalculate_formula(Archive(self.root), runs[0], configs[0], key.strip(),
+                                                          selection, cancel=token),
+                        lambda result: self.message.setText(f"{result['settings']['valid_rows']:,} 件を再計算 · {result['path']}"),
+                        refresh_after=False)
 
     def new_interval(self):
         runs, intervals = get_selection(self.runs), get_selection(self.intervals)
