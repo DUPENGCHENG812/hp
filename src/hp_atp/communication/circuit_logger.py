@@ -20,6 +20,8 @@ class CircuitLogger:
         self.targets = ()
         self.revision = -1
         self.latest = {}
+        self.seen_fault = None
+        self.new_fault = None
         self.recording_samples = None
         self.recording_overflow = Event()
 
@@ -69,11 +71,15 @@ class CircuitLogger:
             self.worker = None
         self.readings.clear_source("logger")
         self.latest.clear()
+        self.seen_fault = self.manager.snapshot("logger").last_fault
+        self.new_fault = None
         self.revision = -1
 
     def poll(self):
         self.start()
         snapshot = self.manager.snapshot("logger")
+        self.new_fault = snapshot.last_fault if snapshot.last_fault != self.seen_fault else None
+        self.seen_fault = snapshot.last_fault
         if snapshot.revision == self.revision:
             return
         self.revision = snapshot.revision
@@ -88,6 +94,10 @@ class CircuitLogger:
                                                sample.received_at, sample.expires_in,
                                                measured_at=sample.measured_at)
 
+
+    @property
+    def critical_link_fault(self):
+        return self.new_fault is not None and any(target.critical for target in self.targets)
 
     def begin_recording(self):
         self.recording_overflow.clear()

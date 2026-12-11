@@ -137,3 +137,64 @@ def test_two_tcp_devices_and_readonly_meter_have_independent_latest_values():
         finally:
             a.close()
             b.close()
+
+
+def test_single_timeout_invalidates_all_64_then_latches_fault_after_recovery():
+    from datetime import UTC, datetime
+    from threading import Event
+    from types import SimpleNamespace
+
+    from hp_atp.acquisition.circuit_readings import CircuitReadings
+    from hp_atp.communication.circuit_logger import CircuitLogger
+    from hp_atp.core.protection import circuit_protection
+    from hp_atp.models.measurement import DataSource, Measurement, RunOrigin
+    from hp_atp.simulation.config import SimulationConfig
+
+    inject = Event()
+    timed_out = Event()
+    channels = tuple(Channel(f"CH1_{i}", "K", .08, 3., i <= 3) for i in range(1, 65))
+    manager = DeviceManager()
+    states = []
+
+    def publish(snapshot):
+        if snapshot.state == LinkState.TIMEOUT:
+            states.append(snapshot)
+        manager.publish("logger", snapshot)
+
+    def response(channel, _):
+        if channel == "CH1_1" and inject.is_set() and not timed_out.is_set():
+            timed_out.set()
+
+            def delayed():
+                yield b":MEMORY:VREAL "
+                sleep(.24)
+                yield b"99999\r\n"
+            return delayed()
+        return (b"287.0\r\n",)
+
+    with fixture_logger(response) as (profile, calls):
+        worker = LoggerAcquisition(profile, channels, publish)
+        logger = CircuitLogger(SimpleNamespace(load=lambda: None), CircuitReadings({}), manager=manager)
+        logger.targets = channels
+        worker.start()
+        try:
+            wait_for(lambda: len(manager.snapshot("logger").update_ms) == 64)
+            logger.poll()
+            inject.set()
+            wait_for(lambda: bool(states))
+            assert states[0].timeouts == 1 and len(states[0].values) == 64
+            assert all(sample.value is None and sample.reason == "device_timeout" for _, sample in states[0].values)
+            wait_for(lambda: manager.snapshot("logger").reconnects == 1 and
+                     all(sample.value == 287.0 for _, sample in manager.snapshot("logger").values))
+            logger.poll()  # Deliberately consume only the recovered snapshot.
+            assert logger.new_fault.channel == "CH1_1" and logger.new_fault.stage == "query"
+            assert calls["connect"] == 2 and manager.snapshot("logger").timeouts == 1
+            now = datetime.now(UTC)
+            config = SimulationConfig.load()
+            roles = {key: Measurement(key, now, value, unit, RunOrigin.HARDWARE, DataSource.MEASURED)
+                     for key, value, unit in (("high", 5e6, "Pa"), ("low", 2e6, "Pa"), ("discharge", 310, "K"))}
+            assert circuit_protection(config, roles, roles, now, link_fault=logger.critical_link_fault)["stale"]
+            logger.poll()
+            assert not circuit_protection(config, roles, roles, now, link_fault=logger.critical_link_fault)["stale"]
+        finally:
+            worker.close()

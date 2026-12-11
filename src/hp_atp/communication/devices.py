@@ -28,6 +28,14 @@ class DeviceSample:
 
 
 @dataclass(frozen=True, slots=True)
+class LoggerFault:
+    observed_at: datetime
+    reason: str
+    stage: str
+    channel: str | None
+
+
+@dataclass(frozen=True, slots=True)
 class DeviceSnapshot:
     state: LinkState
     revision: int
@@ -38,6 +46,7 @@ class DeviceSnapshot:
     sweep_ms: float | None = None
     update_ms: tuple[tuple[str, float], ...] = ()
     error: str | None = None
+    last_fault: LoggerFault | None = None
 
 
 class DeviceManager:

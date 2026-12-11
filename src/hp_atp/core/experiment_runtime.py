@@ -19,6 +19,7 @@ from hp_atp.core.protection_test import ProtectionTest
 from hp_atp.core.run_mode import RunMode, RunModeManager
 from hp_atp.core.state_machine import SystemState
 from hp_atp.acquisition.processing import CircuitPresenter
+from hp_atp.storage.archive_writer import event
 
 log = logging.getLogger(__name__)
 ACTIVE = {SystemState.RUNNING, SystemState.STOPPING}
@@ -235,11 +236,13 @@ class ExperimentRuntime:
             "stability": asdict(self.stability.settings),
         }
 
-    def archive_options(self, project_id, rotation):
+    def archive_options(self, project_id, rotation, mode=None):
         if self.recorder.files or self.recorder.archive_finalizing:
             raise ValueError("記録の終了後に保管設定を切り替えてください。")
         self.recorder.archive_project = project_id
         self.recorder.archive_rotation = rotation
+        if mode is not None:
+            self.recorder.archive_mode = mode
 
     def archive_apparatus(self, values):
         self.recording_apparatus = dict(values)
@@ -474,12 +477,17 @@ class ExperimentRuntime:
                 self.diagnostics.measure("control", self.update_control, model.roles, model.cycle, now)
                 self.diagnostics.measure("dispatch", session.dispatch_commands)
             elif self.diagram and self.diagram.control_inputs:
-                self.circuit_alarms = tuple(key for key, active in
-                    circuit_protection(session.config, model.roles, model.frame, now).items() if active)
+                self.circuit_alarms = tuple(key for key, active in circuit_protection(
+                    session.config, model.roles, model.frame, now,
+                    link_fault=not self.logger_paused and self.logger.critical_link_fault,
+                ).items() if active)
             try:
                 self.recorder.capture_frame(session, model.frame, self.monitor, self.control_status, now,
                                             stability=stability if self.stability.settings.key else None, cycle=model.cycle)
                 self.drain_archive_logger()
+                if (mode == RunMode.HARDWARE and not self.logger_paused and self.logger.new_fault
+                        and self.recorder.state == "recording"):
+                    self.recorder.archive_action("rows", [event("logger_link_fault", asdict(self.logger.new_fault))])
                 if self.recorder.archive:
                     self.recorder.archive_capture(
                         session, model.frame, self.monitor, self.control_status, now,

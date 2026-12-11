@@ -2,12 +2,16 @@
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
+import logging
 import socket
 from threading import Event, Thread
 from time import perf_counter as monotonic
 
-from hp_atp.communication.devices import DeviceSample, DeviceSnapshot, LinkState
+from hp_atp.communication.devices import DeviceSample, DeviceSnapshot, LinkState, LoggerFault
 from hp_atp.communication.logger_console import HIOKI_READ_QUERY, MAX_RESPONSE, parse_value, read_command
+
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +61,7 @@ class LoggerAcquisition:
         self.last_received = {}
         self.sweep = set()
         self.sweep_started = None
+        self.last_fault = None
         self.delimiter = b"\r\n" if profile.delimiter == "crlf" else b"\n"
 
     def start(self):
@@ -70,7 +75,7 @@ class LoggerAcquisition:
         self.revision += 1
         self.publish(DeviceSnapshot(state, self.revision, tuple(self.values.items()), self.timeouts,
                                     self.reconnects, self.response_ms, self.sweep_ms,
-                                    tuple(self.updates.items()), error))
+                                    tuple(self.updates.items()), error, self.last_fault))
 
     def query(self, connection, channel):
         command = read_command(HIOKI_READ_QUERY, channel.address).encode("ascii")
@@ -110,6 +115,7 @@ class LoggerAcquisition:
         while not self.stop.is_set():
             self.emit(LinkState.RECONNECTING if reconnecting else LinkState.CONNECTING)
             target = None
+            operation_started = monotonic()
             try:
                 with socket.create_connection((self.profile.host, self.profile.port),
                                               timeout=min(1, self.profile.timeout_ms / 1000)) as connection:
@@ -123,6 +129,7 @@ class LoggerAcquisition:
                             continue
                         if self.sweep_started is None:
                             self.sweep_started = monotonic()
+                        operation_started = monotonic()
                         raw = self.query(connection, target)
                         stamp = datetime.now(UTC)
                         try:
@@ -153,6 +160,14 @@ class LoggerAcquisition:
                 reason = "device_timeout" if timed_out else str(exc) if isinstance(exc, ValueError) else "logger_link_lost"
                 self.timeouts += int(timed_out)
                 stamp = datetime.now(UTC)
+                stage = "query" if target else "connect"
+                channel = target.address if target else None
+                self.last_fault = LoggerFault(stamp, reason, stage, channel)
+                log.warning("LR8450 %s at %s (stage=%s, channel=%s, elapsed_ms=%.1f, deadline_ms=%d, affected=%d)",
+                            reason, stamp.isoformat(), stage, channel, (monotonic() - operation_started) * 1000,
+                            self.profile.timeout_ms, len(self.channels))
+                self.sweep.clear()
+                self.sweep_started = None
                 # Close the stream on framing / network errors. A late reply on
                 # that stream can never be interpreted as another channel.
                 self.values = {channel.address: DeviceSample(None, channel.unit, stamp, channel.expires_in,
