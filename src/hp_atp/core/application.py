@@ -43,12 +43,22 @@ def _offer_config_reset(path: Path, error: Exception) -> bool:
 
 
 def main() -> int:
+    if sys.argv[1:] == ["--deployment-health"]:
+        from PySide6.QtWidgets import QApplication
+        from hp_atp.storage.archive_smoke import check_archive
+        from hp_atp.gui.main_window import MainWindow  # noqa: F401
+
+        app = QApplication([])
+        check_archive()
+        return 0 if app.platformName() else 1
+
     if getattr(sys, "frozen", False) and os.name == "nt":
         # Resolve relative runtime paths against the user's release data directory.
         user_data = installed_user_root()
         user_data.mkdir(parents=True, exist_ok=True)
         os.chdir(user_data)
     version = build_identity()["software_version"]
+    installed_startup_error = 72 if os.environ.get("THERMOLAB_SESSION") else 1
     parser = argparse.ArgumentParser(description=f"HP-ATP {version}")
     parser.add_argument("--config", type=Path, default=Path("runtime/settings.json"))
     parser.add_argument("--check", action="store_true", help="Run the headless startup check")
@@ -75,11 +85,12 @@ def main() -> int:
         print(f"HP-ATP: {exc}", file=sys.stderr)
         if not args.check and _offer_config_reset(args.config, exc):
             print("HP-ATP: default settings restored; restart the application.", file=sys.stderr)
-        return 1
+        return installed_startup_error
 
     logger = logging.getLogger("hp_atp")
     logger.setLevel(settings.logging.level_number)
     logger.addHandler(handler)
+    shown = False
     try:
         logger.info("HP-ATP %s startup", version)
         if args.archive_smoke_test:
@@ -126,6 +137,7 @@ def main() -> int:
             return app.exec()
         window = MainWindow(settings, SimulationSession(MockClient(config)), config_manager=config_manager, background=True)
         window.show()
+        shown = True
         if args.smoke_test:
             def finish_smoke_test():
                 if not window.isVisible() or not window.engine.snapshot["sequence"]:
@@ -139,7 +151,7 @@ def main() -> int:
     except (ImportError, OSError, ValueError, TypeError, KeyError) as exc:
         logger.exception("HP-ATP startup failed")
         print(f"HP-ATP: {exc}", file=sys.stderr)
-        return 1
+        return 1 if shown else installed_startup_error
     finally:
         logger.info("HP-ATP shutdown")
         logger.removeHandler(handler)

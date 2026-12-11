@@ -13,15 +13,23 @@ OutputDir=..\dist\installer
 OutputBaseFilename=ThermoLab_Setup_v{#AppVersion}_x64
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-UninstallDisplayIcon={app}\ThermLab.exe
+UninstallDisplayIcon={app}\Launcher.exe
+AppMutex=ThermLab.Deployment.Session
 WizardStyle=modern
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 
 [Files]
-Source: "..\dist\ThermLab\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\dist\ThermLab\*"; DestDir: "{app}\app\versions\{#VersionId}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\dist\ThermLab\build.json"; DestDir: "{app}"; DestName: "factory.json"; Flags: ignoreversion
+Source: "..\dist\Launcher.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "publisher.json"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+
 
 [Icons]
-Name: "{group}\ThermLab"; Filename: "{app}\ThermLab.exe"
-Name: "{userdesktop}\ThermLab"; Filename: "{app}\ThermLab.exe"; Tasks: desktopicon
+Name: "{group}\ThermLab"; Filename: "{app}\Launcher.exe"
+Name: "{userdesktop}\ThermLab"; Filename: "{app}\Launcher.exe"; Tasks: desktopicon
+
+[UninstallDelete]
+Type: filesandordirs; Name: "{app}\app"

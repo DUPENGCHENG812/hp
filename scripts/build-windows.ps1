@@ -34,6 +34,9 @@ try {
     $appId = "$version-$($metadata.git_commit)"
     & $python -m PyInstaller --noconfirm --clean --onedir --windowed --exclude-module pytest --exclude-module PyInstaller --name ThermLab --paths src --collect-data hp_atp --collect-submodules ctREFPROP --add-data "${stamp}:hp_atp/defaults" main.py
     if ($LASTEXITCODE -ne 0) { throw 'PyInstaller failed.' }
+    Copy-Item -LiteralPath $stamp -Destination dist/ThermLab/build.json
+    & $python -m PyInstaller --noconfirm --onefile --windowed --name Launcher --paths src launcher.py
+    if ($LASTEXITCODE -ne 0) { throw 'Launcher build failed.' }
     & $InnoCompiler "/DAppVersion=$version" "/DVersionId=$appId" packaging\ThermLab.iss
     if ($LASTEXITCODE -ne 0) { throw 'Inno Setup failed.' }
     Get-Item "dist\installer\ThermoLab_Setup_v${version}_x64.exe"
