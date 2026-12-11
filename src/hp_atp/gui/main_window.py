@@ -1,4 +1,4 @@
-from dataclasses import asdict, replace
+﻿from dataclasses import asdict, replace
 import json
 from datetime import UTC, datetime, timedelta
 from importlib.resources import files
@@ -216,7 +216,7 @@ class MainWindow(QMainWindow):
         experiment_tabs.addTab(self.experiment, self.tr_key("record_tab"))
         self.archive_page = ArchivePage(
             self.paths.settings.with_name("archive.json"), self.recorder.root / "ThermoLab_Data",
-            lambda: self.engine,
+            lambda: self.engine, tr=self.tr_key,
         ) if background else None
         if self.archive_page:
             experiment_tabs.addTab(self.archive_page, "長期データ")
@@ -1597,6 +1597,10 @@ class MainWindow(QMainWindow):
         self.experiment.update_controls()
 
     def render(self, *, force=True) -> None:
+        available = bool(self.property_service.version)
+        if getattr(self, "_ph_available", None) != available:
+            self._ph_available = available
+            self.home.set_ph_available(available)
         self.update_measurement_display()
         result = self.current_calculation()
         if self.settings_page.isVisible():
@@ -1672,7 +1676,7 @@ class MainWindow(QMainWindow):
                 measured = self.home.indicator_data.get("role:sa_temperature" if key == "compressor" else "role:sh")
                 if actual is None and measured is not None:
                     actual = measured.value
-                display = (lambda value: f"{value + offset:.1f}" if isinstance(value, (int, float)) else "—")
+                display = (lambda value, shift=offset: f"{value + shift:.1f}" if isinstance(value, (int, float)) else "—")
                 error_text = f"{error:.1f}" if isinstance(error, (int, float)) else "—"
                 grid.set(label, f"{display(target)} / {display(actual)} / {error_text}")
                 grid.set_label_unit(label, unit if unit == "K" else f"{unit}/K")

@@ -175,7 +175,7 @@ def stylesheet(language: str) -> str:
         QScrollArea#indicatorStrip QScrollBar:horizontal {{ height: 6px; }}
         QLabel#indicatorUnit {{ color: {MUTED}; font-size: 11px; }}
         QLabel#indicatorName {{ color: {MUTED}; font-size: 11px; }}
-        QLabel#indicatorValue {{ color: {TEXT}; font-size: 16px; font-weight: 700; }}
+        QLabel#indicatorValue {{ color: {TEXT}; font-size: 18px; font-weight: 700; }}
         QLabel#trendTitle {{ color: {TEXT}; font-weight: 700; padding-left: 4px; }}
         QLabel#monitorGridValue {{ color: {TEXT}; font-weight: 600; font-size: 12px; }}
         QLabel#monitorGridValue[tone="success"] {{ color: {SUCCESS}; }}

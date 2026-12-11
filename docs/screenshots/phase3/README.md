@@ -13,6 +13,9 @@
 | `phase3-stability-1920x1080-dpi100.png` | 定常判定 | 稳定判定摘要与稳定区间 |
 | `phase3-protection-1920x1080-dpi100.png` | 保护触发 | 高压注入后的报警横幅、保护状态与锁定停止 |
 | `phase3-history-1920x1080-dpi100.png` | 历史实验 | Phase 2D 归档列表与区间 |
+| `phase3-history-list-1920x1080-dpi100.png` | 真实归档列表 | 由脚本录制的模拟实验、工况与完整性 |
+| `phase3-history-trend-1920x1080-dpi100.png` | 历史趋势 | 复用实时多 Y 轴组件，显示真实归档测定值 |
+| `phase3-history-search-1920x1080-dpi100.png` | 历史检索 | 按测定 ID 与时间范围查询真实归档数据 |
 | `phase3-diagnostics-1920x1080-dpi100.png` | 系统诊断 | 采样、界面、控制、物性与写入用时 |
 
 分辨率覆盖 1366×768、1920×1080、2560×1440，缩放覆盖 100%、125%、150%；主页面 9 种组合均生成，其余视图以 1920×1080 @100% 生成。截图使用 QWidget.render 写入 DPR pixmap，避免隐藏窗口 grab 不缩放的问题。

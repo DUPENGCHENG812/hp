@@ -7,7 +7,6 @@ from datetime import datetime
 from math import isfinite
 from pathlib import Path
 
-import pyqtgraph as pg
 from PySide6.QtCore import QDateTime, QItemSelectionModel, Qt, QTimer
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -34,6 +33,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from hp_atp.gui.trend import TrendPage
 from hp_atp.storage.archive import RETENTION_MODES, Archive, atomic_json, utc
 from hp_atp.storage.archive_analysis import recalculate_formula
 from hp_atp.storage.archive_maintenance import (
@@ -186,8 +186,9 @@ def edit_values(parent, title, labels, values=None):
 
 
 class ArchivePage(QWidget):
-    def __init__(self, preferences_path, fallback, runtime, *, legacy_root=None):
+    def __init__(self, preferences_path, fallback, runtime, *, legacy_root=None, tr=None):
         super().__init__()
+        self.tr = tr or (lambda key: key)
         self.preferences_path, self.runtime = preferences_path, runtime
         self.preferences = ArchivePreferences.load(preferences_path, fallback)
         self.root = Path(self.preferences.root).expanduser().resolve()
@@ -315,17 +316,12 @@ class ArchivePage(QWidget):
         self.output = QTabWidget()
         self.preview = table(("観測時刻", "実験 ID", "条件 ID", "構成 ID", "測定 ID", "機器", "値", "単位", "出所",
                               "有効", "理由"))
-        self.plot = pg.PlotWidget(axisItems={"bottom": pg.DateAxisItem(orientation="bottom")})
-        self.plot.setBackground("w")
-        self.plot.showGrid(x=True, y=True, alpha=.12)
-        for name in ("left", "bottom"):
-            axis = self.plot.getAxis(name)
-            axis.setPen("#748398")
-            axis.setTextPen("#3e526a")
-        self.plot.getAxis("left").setWidth(94)
-        self.plot.addLegend(labelTextColor="#334761")
+        self.history_host = QWidget()
+        self.history_layout = QVBoxLayout(self.history_host)
+        self.history_layout.setContentsMargins(0, 0, 0, 0)
+        self.history_trend = None
         self.output.addTab(self.preview, "検索結果")
-        self.output.addTab(self.plot, "履歴トレンド")
+        self.output.addTab(self.history_host, "履歴トレンド")
         layout.addWidget(self.output, 1)
         return page
 
@@ -667,18 +663,33 @@ class ArchivePage(QWidget):
                 return trend_query(db, Archive(self.root), selection, bucket).fetchall()
 
         def render(rows):
-            self.plot.clear()
             groups = {}
             for run, channel, stamp, value, unit, valid, _ in rows:
                 x, y = groups.setdefault((run, channel, unit), ([], []))
                 x.append(datetime.fromisoformat(portable(stamp)).timestamp())
                 y.append(value if valid and value is not None else float("nan"))
-            units = {unit for _, _, unit in groups}
-            self.plot.setLabel("left", text=next(iter(units)) if len(units) == 1 else "")
-            colors = ("#146abd", "#bd4a1b", "#137d65", "#855ac9", "#8a5e18", "#b93a65")
-            for index, ((run, channel, unit), (x, y)) in enumerate(groups.items()):
-                self.plot.plot(x, y, name=f"{channel} {unit or ''} · {run[:8]}",
-                               pen=pg.mkPen(colors[index % len(colors)], width=1.6), connect="finite")
+            if not groups:
+                self.message.setText("指定範囲にデータがありません。")
+                return
+            variables = {}
+            for index, (run, channel, unit) in enumerate(groups):
+                label = f"{channel} {unit or ''} · {run[:8]}".strip()
+                variables[f"{index}:{run}:{channel}"] = (label, unit or "", float)
+            while self.history_layout.count():
+                item = self.history_layout.takeAt(0)
+                if item.widget() is not None:
+                    item.widget().deleteLater()
+            trend = TrendPage(self.tr, variables, capacity=len(rows) + 2, initial=tuple(variables))
+            trend.span.setCurrentIndex(max(0, trend.span.findData(0)))
+            for index, ((run, channel, _unit), (x, y)) in enumerate(groups.items()):
+                key = f"{index}:{run}:{channel}"
+                for stamp, value in zip(x, y, strict=True):
+                    if isfinite(value):
+                        trend.buffer.append(key, stamp, value)
+            self.history_trend = trend
+            self.history_layout.addWidget(trend)
+            trend.set_channels(tuple(variables))
+            trend.draw()
             self.output.setCurrentIndex(1)
             self.message.setText(f"{len(rows):,} 点 · バケット内の極値を表示")
 

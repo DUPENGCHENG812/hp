@@ -77,9 +77,9 @@ class ActuatorTable(QTableWidget):
         header_metrics = self.horizontalHeader().fontMetrics()
         labels = [self.item(row, 0).text() for row in range(self.rowCount())]
         preferred = (max((metrics.horizontalAdvance(label) for label in labels), default=0) + 8,
-                     51, 39, 40, 58, 46, 40) if compact else (
+                     51, 39, 40, 58, 62, 46) if compact else (
                      max((metrics.horizontalAdvance(label) for label in labels), default=0) + 12,
-                     57, 47, 47, 64, 53, 48)
+                     57, 47, 47, 64, 70, 54)
         for column, width in enumerate(preferred):
             title = self.horizontalHeaderItem(column).text()
             self.setColumnWidth(column, max(width, header_metrics.horizontalAdvance(title) + 7))

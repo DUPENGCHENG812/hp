@@ -64,7 +64,7 @@ class TrendChart(pg.GraphicsLayoutWidget):
         self.ci.addItem(self.time_axis, row=1, col=column)
         self.time_axis.linkToView(self.plot.getViewBox())
         self.time_axis.setTextPen(pg.mkPen(theme.MUTED))
-        self.time_axis.setGrid(65)
+        self.time_axis.setGrid(110)
         if self.compact:
             self.time_axis.setHeight(21)
         else:
@@ -580,7 +580,7 @@ class TrendPage(QWidget):
         self.references.clear()
         if self.history_path is not None:
             return
-        for series, value, caption, color in self.reference_values:
+        for index, (series, value, caption, color) in enumerate(self.reference_values):
             if series not in self.curves or value is None or not isfinite(value):
                 continue
             axis = self.trace_axes[series]
@@ -591,7 +591,8 @@ class TrendPage(QWidget):
             line = pg.InfiniteLine(pos=log10(display) if spec.logarithmic else display, angle=0, movable=False,
                                    pen=pg.mkPen(color, style=Qt.PenStyle.DashLine),
                                    label=f"{caption} {display:.4g} {spec.unit}".strip(),
-                                   labelOpts={"position": 0.75, "color": color, "movable": False})
+                                   labelOpts={"position": (0.75, 0.35, 0.55)[index % 3], "color": color,
+                                              "movable": False})
             line.setToolTip(caption)
             view = self.plots[axis]
             view.addItem(line, ignoreBounds=not self.include_references)

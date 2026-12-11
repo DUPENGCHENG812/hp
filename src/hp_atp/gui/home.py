@@ -1,4 +1,4 @@
-"""Dense experiment monitor with independent measurement and trend panes."""
+﻿"""Dense experiment monitor with independent measurement and trend panes."""
 
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -9,7 +9,7 @@ from PySide6.QtCore import QByteArray, QSettings, Qt
 from PySide6.QtWidgets import (
     QFormLayout, QInputDialog, QLineEdit, QSizePolicy, QSpinBox,
     QComboBox, QDialog, QDialogButtonBox, QFrame, QHeaderView,
-    QHBoxLayout, QLabel, QMenu, QPlainTextEdit, QPushButton, QSplitter, QTabWidget, QTableView, QVBoxLayout, QWidget,
+    QHBoxLayout, QMenu, QPlainTextEdit, QPushButton, QSplitter, QTabWidget, QTableView, QVBoxLayout, QWidget,
 )
 
 from hp_atp.acquisition.airflow import FANS, airflow_formula
@@ -418,6 +418,19 @@ class HomePage(QWidget):
         self.trend.redraw_requested.emit()
         self.update_columns()
         self.preferences.setValue(f"monitor2/visible/{key}", visible)
+
+    def set_ph_available(self, available):
+        """Collapse the whole P-h pane while REFPROP is unavailable, keeping manual re-open."""
+        action = self.section_actions.get("ph")
+        if action is None:
+            return
+        if available:
+            if getattr(self, "_ph_auto_collapsed", False):
+                action.setChecked(True)
+                self._ph_auto_collapsed = False
+        elif action.isChecked():
+            action.setChecked(False)
+            self._ph_auto_collapsed = True
 
     def update_columns(self):
         for splitter in (self.lower, self.left, self.right):
