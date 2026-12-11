@@ -1,6 +1,9 @@
 #ifndef AppVersion
   #error AppVersion is required
 #endif
+#ifndef VersionId
+  #error VersionId is required
+#endif
 
 [Setup]
 AppId={{D8EA0497-02FB-4F04-A2C3-227E393C6287}
@@ -24,7 +27,7 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 Source: "..\dist\ThermLab\*"; DestDir: "{app}\app\versions\{#VersionId}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\dist\ThermLab\build.json"; DestDir: "{app}"; DestName: "factory.json"; Flags: ignoreversion
 Source: "..\dist\Launcher.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "publisher.json"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "..\dist\publisher.json"; DestDir: "{app}"; Flags: ignoreversion
 
 
 [Icons]

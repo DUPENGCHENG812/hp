@@ -37,6 +37,11 @@ try {
     Copy-Item -LiteralPath $stamp -Destination dist/ThermLab/build.json
     & $python -m PyInstaller --noconfirm --onefile --windowed --name Launcher --paths src launcher.py
     if ($LASTEXITCODE -ne 0) { throw 'Launcher build failed.' }
+    if (Test-Path -LiteralPath packaging/publisher.json) {
+        Copy-Item -LiteralPath packaging/publisher.json -Destination dist/publisher.json
+    } else {
+        Set-Content -LiteralPath dist/publisher.json -Value 'null' -Encoding ascii
+    }
     & $InnoCompiler "/DAppVersion=$version" "/DVersionId=$appId" packaging\ThermLab.iss
     if ($LASTEXITCODE -ne 0) { throw 'Inno Setup failed.' }
     Get-Item "dist\installer\ThermoLab_Setup_v${version}_x64.exe"

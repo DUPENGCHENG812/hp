@@ -1,6 +1,7 @@
 """Local deployment actions and maintenance admission."""
 
 import os
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from zipfile import BadZipFile
 
@@ -25,6 +26,7 @@ class VersionManagement(QWidget):
         self.installation = None
         self.package = None
         self.checked = None
+        self.verification = None
         self.form = QFormLayout(self)
         self.message = QLabel()
         self.message.setWordWrap(True)
@@ -32,6 +34,13 @@ class VersionManagement(QWidget):
         if root and os.environ.get("THERMOLAB_SESSION"):
             try:
                 self.installation = Installation(Path(root))
+                history = self.installation.state()["history"]
+                if history:
+                    last = history[-1]
+                    labels = {"failed": "更新処理に失敗しました", "update": "更新が完了しました",
+                              "rollback": "以前のバージョンに戻しました", "startup recovery": "起動に失敗したため復元しました"}
+                    message = labels.get(last["action"], last["action"])
+                    self.message.setText(f"{message} · {last['version'] or last['detail']}")
             except PACKAGE_ERRORS as error:
                 self.message.setText(str(error))
         build = build_identity()
@@ -80,11 +89,12 @@ class VersionManagement(QWidget):
     def validate(self):
         self.checked = None
         self.message.setText("署名・互換性・ファイルを検証中…")
-        self.message.repaint()
         try:
-            self.checked = check_package(self.package, self.installation.state()["current"],
-                                         self.installation.publisher())
-            self.message.setText(f"検証済み · {self.checked['software_version']}")
+            current = self.installation.state()["current"]
+            publisher = self.installation.publisher()
+            executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="update-verification")
+            self.verification = executor.submit(check_package, self.package, current, publisher)
+            executor.shutdown(wait=False)
         except PACKAGE_ERRORS as error:
             self.message.setText(str(error))
         self.refresh()
@@ -107,13 +117,23 @@ class VersionManagement(QWidget):
     def refresh(self):
         if not self.isVisible():
             return
+        if self.verification is not None and self.verification.done():
+            try:
+                self.checked = self.verification.result()
+                self.message.setText(f"検証済み · {self.checked['software_version']}")
+            except PACKAGE_ERRORS as error:
+                self.message.setText(str(error))
+            finally:
+                self.verification = None
+        verifying = self.verification is not None
         ready, previous = False, None
         self.updated.setText("—")
         try:
             if not self.installation:
                 raise ValueError("インストール版の Launcher から起動してください。")
             state = self.installation.state()
-            previous = state["previous"]
+            if state["previous"]:
+                previous = self.installation.rollback_target(state)
             history = [event for event in state["history"] if event["action"] in ("update", "rollback", "startup recovery")]
             if history:
                 self.updated.setText(history[-1]["at"])
@@ -123,10 +143,10 @@ class VersionManagement(QWidget):
         except PACKAGE_ERRORS as error:
             self.status.setText(str(error))
         self.previous.setText(previous["software_version"] if previous else "—")
-        self.choose.setEnabled(self.installation is not None)
-        self.verify.setEnabled(self.installation is not None and self.package is not None)
+        self.choose.setEnabled(self.installation is not None and not verifying)
+        self.verify.setEnabled(self.installation is not None and self.package is not None and not verifying)
         self.update.setEnabled(ready and self.checked is not None)
-        self.rollback.setEnabled(ready and previous is not None)
+        self.rollback.setEnabled(ready and previous is not None and not verifying)
 
     def backup(self):
         try:
