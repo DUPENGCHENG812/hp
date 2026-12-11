@@ -16,7 +16,7 @@ from time import monotonic, sleep
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPixmap
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QWidget
 
 from hp_atp.acquisition.airflow import airflow_formula
 from hp_atp.acquisition.stability import StabilityConfig, StabilityMonitor
@@ -75,7 +75,10 @@ def capture(window, directory, name, *, meta, args, widget=None):
     if args.views and name not in args.views:
         return
     target = widget or window
-    pixmap = target.grab()
+    dpr = target.devicePixelRatioF() or 1.0
+    pixmap = QPixmap(int(target.width() * dpr), int(target.height() * dpr))
+    pixmap.setDevicePixelRatio(dpr)
+    QWidget.render(target, pixmap)
     pixmap = annotate(pixmap, version=meta["version"], commit=meta["commit"], width=args.width,
                       height=args.height, dpi=args.dpi, view=name)
     directory.mkdir(parents=True, exist_ok=True)
@@ -87,13 +90,6 @@ def run(args):
     app = QApplication([])
     cwd = Path.cwd()
     args.output = (cwd / args.output).resolve() if not args.output.is_absolute() else args.output
-    screen = app.primaryScreen().geometry()
-    dpr = app.primaryScreen().devicePixelRatio()
-    physical = (args.width * dpr, args.height * dpr)
-    fits = physical[0] <= screen.width() and physical[1] <= screen.height()
-    if not fits and dpr > 1:
-        print(f"skip {args.width}x{args.height} dpi {args.dpi}: window exceeds the physical screen")
-        return
     meta = build_identity()
     meta["version"] = meta.get("software_version", "0.0.0")
     meta["commit"] = meta.get("git_commit") or "unknown"
@@ -104,8 +100,7 @@ def run(args):
         window = MainWindow(settings, SimulationSession(MockClient(SimulationConfig.load())),
                             root / "runtime/refprop.json", background=True)
         try:
-            if not fits:
-                window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+            window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
             window.resize(args.width, args.height)
             window.show()
             pump(app, 0.5)

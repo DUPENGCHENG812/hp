@@ -60,7 +60,7 @@
 
 ## 截图
 
-`docs/screenshots/phase3/` 内的图片顶部标注软件版本、Commit、逻辑分辨率、DPI 与运行模式。生成脚本为 `scripts/phase3-screenshots.py`，在 Windows 上以 `QT_SCALE_FACTOR` 控制缩放；当目标窗口超过物理屏幕时 125%/150% 组合会被跳过。
+`docs/screenshots/phase3/` 内的图片顶部标注软件版本、Commit、逻辑分辨率、DPI 与运行模式。生成脚本为 `scripts/phase3-screenshots.py`，在 Windows 上以 `QT_SCALE_FACTOR` 控制缩放，并用 `QWidget.render` 写入带 devicePixelRatio 的 pixmap，隐藏窗口也能输出正确的 125%/150% 像素。
 
 ## 尚未覆盖
 
