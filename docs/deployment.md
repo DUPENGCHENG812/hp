@@ -4,7 +4,7 @@
 
 从获批的发布位置取得 `ThermoLab_Setup_vX.Y.Z_x64.exe`，与发布附件中的 `SHA256SUMS.txt` 比较摘要，然后启动安装程序。安装器运行于当前用户权限下，创建开始菜单图标，并提供桌面图标选项。双击快捷方式运行 Launcher。PyInstaller 应用带所需 Python、Qt 和运行依赖。许可版 REFPROP 由实验室单独配置，可在软件的物性与启动检查页面确认状态。
 
-关闭 ThermoLab 后可从 Windows「已安装的应用」卸载。程序目录默认在 `%LOCALAPPDATA%\Programs\ThermLab`，设置、日志和默认实验数据沿用 `%LOCALAPPDATA%\ThermLab\runtime`。自定义实验数据及 OneDrive 仍使用原路径。安装时请为程序选择专用目录，配置、日志、备份及实验数据应放在安装目录外。
+关闭 ThermoLab 后可从 Windows「已安装的应用」卸载。程序目录默认在 `%LOCALAPPDATA%\Programs\ThermLab`，设置、日志和默认实验数据沿用 `%LOCALAPPDATA%\ThermLab\runtime`。自定义实验数据及 OneDrive 仍使用原路径。安装时请为程序选择专用目录，配置、日志、备份及实验数据应放在安装目录外。卸载会移除安装器登记的程序文件、快捷方式和版本指针，离线更新动态生成的程序缓存可能保留。
 
 首次安装、修复、Python 版本或锁文件变化、协议或数据结构变化时，使用完整安装器。升级前结束实验和控制，等待写入、归档及备份结束，确认设备已安全停机，退出程序并备份配置及实验存储。Launcher 正在运行时 Inno Setup 的应用互斥锁会阻止安装和卸载。
 

@@ -22,8 +22,8 @@ class Installation:
         self.request = root / "app" / "request.json"
 
     def version_path(self, build):
-        identifier = version_id(build)
-        return self.versions / identifier[:-28]
+        version, commit = version_id(build).rsplit("-", 1)
+        return self.versions / f"{version}-{commit[:12]}"
 
     def state(self):
         factory = version_id(self.factory)

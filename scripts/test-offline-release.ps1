@@ -75,6 +75,8 @@ $Installer = (Resolve-Path -LiteralPath $Installer).Path
 if ($BaseInstaller) { $BaseInstaller = (Resolve-Path -LiteralPath $BaseInstaller).Path }
 if ($LegacyInstaller) { $LegacyInstaller = (Resolve-Path -LiteralPath $LegacyInstaller).Path }
 if ($UpdateZip) { $UpdateZip = (Resolve-Path -LiteralPath $UpdateZip).Path }
+$opensslCommand = Get-Command openssl.exe -ErrorAction SilentlyContinue
+$openssl = if ($opensslCommand) { $opensslCommand.Source } else { Join-Path $env:ProgramFiles 'Git/usr/bin/openssl.exe' }
 $checker = Join-Path $PSScriptRoot 'check-installed-update.py'
 $checkerPython = Join-Path $PSScriptRoot '..\.build-windows\Scripts\python.exe'
 $testRoot = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
@@ -157,7 +159,6 @@ try {
             if ($UpdateZip) {
                 Invoke-Checked $checkerPython @($checker, $installed, $userRoot, $UpdateZip)
             } else {
-                $openssl = Join-Path $env:ProgramFiles 'Git/usr/bin/openssl.exe'
                 Invoke-Checked $checkerPython @($checker, $installed, $userRoot, '--fixture', $openssl)
             }
         } finally { Remove-Item Env:THERMOLAB_SMOKE_SCREENSHOTS -ErrorAction SilentlyContinue }

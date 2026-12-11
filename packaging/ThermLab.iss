@@ -18,6 +18,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 UninstallDisplayIcon={app}\Launcher.exe
 AppMutex=ThermLab.Deployment.Session
+SetupMutex=ThermLab.Deployment.Setup
 WizardStyle=modern
 
 [Tasks]
@@ -35,4 +36,7 @@ Name: "{group}\ThermLab"; Filename: "{app}\Launcher.exe"
 Name: "{userdesktop}\ThermLab"; Filename: "{app}\Launcher.exe"; Tasks: desktopicon
 
 [UninstallDelete]
-Type: filesandordirs; Name: "{app}\app"
+Type: files; Name: "{app}\app\current.json"
+Type: files; Name: "{app}\app\request.json"
+Type: dirifempty; Name: "{app}\app\versions"
+Type: dirifempty; Name: "{app}\app"

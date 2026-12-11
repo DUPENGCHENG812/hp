@@ -87,11 +87,17 @@ def main():
     kernel.CreateMutexW.restype = ctypes.c_void_p
     kernel.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
     kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+    kernel.OpenMutexW.restype = ctypes.c_void_p
+    kernel.OpenMutexW.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_wchar_p]
     handle = kernel.CreateMutexW(None, False, "ThermLab.Deployment.Session")
     already_running = ctypes.get_last_error() == 183
     try:
         if not handle or already_running:
             raise ValueError("ThermoLab は既に起動しています。")
+        setup = kernel.OpenMutexW(0x00100000, False, "ThermLab.Deployment.Setup")
+        if setup:
+            kernel.CloseHandle(setup)
+            raise ValueError("ThermoLab のインストール処理中です。")
         return run(Path(sys.executable).parent, sys.argv[1:])
     except Exception as error:
         if "--smoke-test" in sys.argv or "--archive-smoke-test" in sys.argv:
