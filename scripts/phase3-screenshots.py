@@ -87,6 +87,13 @@ def run(args):
     app = QApplication([])
     cwd = Path.cwd()
     args.output = (cwd / args.output).resolve() if not args.output.is_absolute() else args.output
+    screen = app.primaryScreen().geometry()
+    dpr = app.primaryScreen().devicePixelRatio()
+    physical = (args.width * dpr, args.height * dpr)
+    fits = physical[0] <= screen.width() and physical[1] <= screen.height()
+    if not fits and dpr > 1:
+        print(f"skip {args.width}x{args.height} dpi {args.dpi}: window exceeds the physical screen")
+        return
     meta = build_identity()
     meta["version"] = meta.get("software_version", "0.0.0")
     meta["commit"] = meta.get("git_commit") or "unknown"
@@ -97,7 +104,8 @@ def run(args):
         window = MainWindow(settings, SimulationSession(MockClient(SimulationConfig.load())),
                             root / "runtime/refprop.json", background=True)
         try:
-            window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+            if not fits:
+                window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
             window.resize(args.width, args.height)
             window.show()
             pump(app, 0.5)

@@ -1,4 +1,4 @@
-"""Record the installed build identity, with a Git fallback for source checkouts."""
+﻿"""Record the installed build identity, with a Git fallback for source checkouts."""
 
 import json
 import re
@@ -24,7 +24,7 @@ def build_identity():
         if (checkout / ".git").exists():
             try:
                 commit = subprocess.run(["git", "-C", str(checkout), "rev-parse", "HEAD"], capture_output=True,
-                                        text=True, check=True, timeout=1).stdout.strip()
+                                        text=True, check=True, timeout=3).stdout.strip()
             except (OSError, subprocess.SubprocessError):
                 pass
     return {**stamp, "software_version": stamp.get("software_version", software),

@@ -1,4 +1,4 @@
-# Phase 3 GUI 及实验操作体验
+﻿# Phase 3 GUI 及实验操作体验
 
 基线为 `v0.2.0`（`main`）。本阶段只调整桌面呈现与操作入口，后台运行引擎、存储、归档与保护判定保持原有行为。
 
@@ -57,7 +57,7 @@
 
 ## 截图
 
-`docs/screenshots/phase3/` 内的图片顶部标注软件版本、Commit、逻辑分辨率、DPI 与运行模式。生成脚本为 `scripts/phase3-screenshots.py`，在 Windows 上以 `QT_SCALE_FACTOR` 控制 100/125/150% 缩放。
+`docs/screenshots/phase3/` 内的图片顶部标注软件版本、Commit、逻辑分辨率、DPI 与运行模式。生成脚本为 `scripts/phase3-screenshots.py`，在 Windows 上以 `QT_SCALE_FACTOR` 控制缩放；当目标窗口超过物理屏幕时 125%/150% 组合会被跳过。
 
 ## 尚未覆盖
 
