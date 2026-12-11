@@ -162,7 +162,33 @@ def main() -> int:
                 elif not window.close():
                     app.exit(1)
 
-            QTimer.singleShot(200, finish_smoke_test)
+            if screenshot_dir := os.environ.get("THERMOLAB_SMOKE_SCREENSHOTS"):
+                def capture_deployment_smoke():
+                    try:
+                        target = Path(screenshot_dir)
+                        target.mkdir(parents=True, exist_ok=True)
+                        window.resize(1400, 950)
+                        window.nav.setCurrentRow(window.pages["settings"])
+                        window.settings_hub.show_section("version_management")
+                        page = window.version_management
+                        page.refresh()
+                        app.processEvents()
+                        assert window.grab().save(str(target / "phase-d-windows-version-management.png"))
+                        window.engine.invoke("recorder_start", {"name": "Synthetic release fixture"}, origin="SIMULATION")
+                        page.refresh()
+                        assert not page.update.isEnabled() and not page.rollback.isEnabled()
+                        assert window.grab().save(str(target / "phase-d-windows-recording-block.png"))
+                        window.engine.invoke("recorder_stop")
+                    except Exception:
+                        logger.exception("Deployment screenshot smoke check failed")
+                        window.close()
+                        app.exit(1)
+                    else:
+                        finish_smoke_test()
+
+                QTimer.singleShot(1800, capture_deployment_smoke)
+            else:
+                QTimer.singleShot(200, finish_smoke_test)
         return app.exec()
     except (ImportError, OSError, ValueError, TypeError, KeyError) as exc:
         logger.exception("HP-ATP startup failed")

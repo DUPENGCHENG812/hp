@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory)][string]$Installer,
     [switch]$BlockNetwork,
     [string]$BaseInstaller,
-    [string]$UpdateZip
+    [string]$UpdateZip,
+    [string]$ScreenshotDirectory
 )
 $ErrorActionPreference = 'Stop'
 if ($BlockNetwork -and $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
@@ -112,11 +113,20 @@ try {
         $exe = Join-Path $installed 'Launcher.exe'
         Start-Checked $exe @('--smoke-test')
         Start-Checked $exe @('--archive-smoke-test')
-        $installedFixtures = Add-UpgradeFixtures (Join-Path $env:LOCALAPPDATA 'ThermLab')
-        if ($UpdateZip) {
-            Invoke-Checked $checkerPython @($checker, $installed, $UpdateZip)
-            Assert-UpgradeFixtures $installedFixtures
+        $userRoot = Join-Path $env:LOCALAPPDATA 'ThermLab'
+        $installedFixtures = Add-UpgradeFixtures $userRoot
+        if ($ScreenshotDirectory) {
+            $env:THERMOLAB_SMOKE_SCREENSHOTS = $ScreenshotDirectory
+            try { Start-Checked $exe @('--smoke-test') }
+            finally { Remove-Item Env:THERMOLAB_SMOKE_SCREENSHOTS -ErrorAction SilentlyContinue }
         }
+        if ($UpdateZip) {
+            Invoke-Checked $checkerPython @($checker, $installed, $userRoot, $UpdateZip)
+        } else {
+            $openssl = Join-Path $env:ProgramFiles 'Git/usr/bin/openssl.exe'
+            Invoke-Checked $checkerPython @($checker, $installed, $userRoot, '--fixture', $openssl)
+        }
+        Assert-UpgradeFixtures $installedFixtures
         Start-Checked $Installer $installerArgs
         Start-Checked $exe @('--smoke-test')
         Start-Checked $exe @('--archive-smoke-test')

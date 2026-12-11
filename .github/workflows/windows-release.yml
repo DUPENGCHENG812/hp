@@ -53,7 +53,7 @@ jobs:
       - name: Verify clean offline installation, startup and upgrade
         shell: pwsh
         run: |
-          .\scripts\test-offline-release.ps1 -OfflineZip "dist/ThermoLab_Offline_v$env:VERSION.zip" -Installer "dist/installer/ThermoLab_Setup_v${env:VERSION}_x64.exe" -BlockNetwork
+          .\scripts\test-offline-release.ps1 -OfflineZip "dist/ThermoLab_Offline_v$env:VERSION.zip" -Installer "dist/installer/ThermoLab_Setup_v${env:VERSION}_x64.exe" -BlockNetwork -ScreenshotDirectory (Join-Path $PWD "dist/deployment-screenshots")
       - name: Collect release files
         shell: pwsh
         run: |
@@ -83,6 +83,12 @@ jobs:
           name: ThermoLab-Windows-x64
           if-no-files-found: error
           path: dist/release/*
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ThermoLab-deployment-screenshots
+          if-no-files-found: error
+          path: dist/deployment-screenshots/*.png
 
   publish:
     if: startsWith(github.ref, 'refs/tags/v')

@@ -163,10 +163,11 @@ class MainWindow(QMainWindow):
         manager = config_manager if config_manager is not None else ConfigManager(self.paths.settings)
         self.language_settings = LanguageSettings(self.tr_key, manager, settings.language)
         self.diagnostic_panel = DiagnosticsPanel(self.tr_key, self.diagnostics, self.diagnostic_status, self.device_diagnostics)
+        self.version_management = VersionManagement(self, manager.path.parent, Path(settings.data_directory))
         self.settings_hub = SettingsHub(
             self.tr_key, self.language_settings, StorageSettings(self.tr_key, manager, settings), self.settings_page,
             self.open_connection_settings, self.open_circuit_library, self.startup_checks, self.open_analysis_settings,
-            self.diagnostic_panel, VersionManagement(self, manager.path.parent, Path(settings.data_directory)),
+            self.diagnostic_panel, self.version_management,
         )
         self.result_cutoff = datetime.min.replace(tzinfo=UTC)
         self.last_system_state = session.state
