@@ -73,12 +73,9 @@ class Installation:
             destination = self.version_path(target)
             if destination.exists():
                 # An interrupted transaction may have already staged this immutable version.
-                check_package(package, state["current"], self.publisher(), None)
                 if not self.available(target) or not matching_trees(application, destination):
                     raise ValueError("Existing version differs from signed package")
             else:
-                if not health_check(application):
-                    raise ValueError("New application failed its offline health check")
                 application.rename(destination)
             if not health_check(destination):
                 raise ValueError("New application failed its offline health check")

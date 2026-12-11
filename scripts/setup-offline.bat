@@ -2,7 +2,7 @@
 setlocal
 cd /d "%~dp0.." || exit /b 1
 if not exist "wheels\*.whl" (
-    echo Missing offline wheels. Get ThermoLab_Offline.zip from GitHub Releases
+    echo This is a source ZIP or an incomplete offline ZIP. Get ThermoLab_Offline_vX.Y.Z.zip from GitHub Releases
     echo or run scripts\prepare-offline.bat on an online Windows PC first.
     exit /b 1
 )
@@ -10,6 +10,7 @@ py -3.12 -c "import sysconfig; raise SystemExit(sysconfig.get_platform() != 'win
     echo Windows x64 Python 3.12 and its Python Launcher are required.
     exit /b 1
 )
+py -3.12 scripts\offline_wheels.py "." || exit /b 1
 if not exist ".venv\Scripts\python.exe" (
     py -3.12 -m venv .venv || exit /b 1
 )
@@ -25,7 +26,7 @@ set "PIP_FIND_LINKS=wheels"
 set "PIP_DISABLE_PIP_VERSION_CHECK=1"
 set "PIP_NO_CACHE_DIR=1"
 set "PIP_ONLY_BINARY=:all:"
-.venv\Scripts\python.exe -m pip --isolated install --upgrade --upgrade-strategy eager --no-index --find-links wheels --no-cache-dir --disable-pip-version-check --only-binary=:all: -e ".[test,installer]" || exit /b 1
+.venv\Scripts\python.exe -m pip --isolated install --upgrade --upgrade-strategy eager --no-index --find-links wheels --no-cache-dir --disable-pip-version-check --only-binary=:all: -c packaging/windows-py312.lock -e ".[test,installer]" || exit /b 1
 .venv\Scripts\python.exe -m pip check || exit /b 1
 echo.
 echo Done. Start with scripts\run.bat or run .venv\Scripts\python.exe -m pytest

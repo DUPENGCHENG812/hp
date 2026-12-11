@@ -14,7 +14,8 @@ from hp_atp.deployment.package import version_id
 
 def health_check(directory):
     with TemporaryDirectory(prefix="thermolab-health-") as temporary:
-        env = {**os.environ, "QT_QPA_PLATFORM": "offscreen", "TEMP": temporary, "TMP": temporary}
+        env = {**os.environ, "QT_QPA_PLATFORM": "offscreen", "TEMP": temporary, "TMP": temporary,
+               "PYINSTALLER_RESET_ENVIRONMENT": "1"}
         try:
             return subprocess.run([str(directory / "ThermLab.exe"), "--deployment-health"],
                                   cwd=temporary, env=env, timeout=150, check=False).returncode == 0
@@ -33,7 +34,8 @@ def run(root, args):
             state = installation.state()
             current = state["current"]
         installation.request.unlink(missing_ok=True)
-        env = {**os.environ, "THERMOLAB_INSTALL": str(root), "THERMOLAB_SESSION": token}
+        env = {**os.environ, "THERMOLAB_INSTALL": str(root), "THERMOLAB_SESSION": token,
+               "PYINSTALLER_RESET_ENVIRONMENT": "1"}
         result = subprocess.run([str(installation.version_path(current) / "ThermLab.exe"), *args],
                                 env=env, check=False)
         if result.returncode == 72:

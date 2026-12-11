@@ -13,7 +13,10 @@ from pathlib import Path
 def main():
     output = Path(sys.argv[1])
     version = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
-    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    try:
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True, stderr=subprocess.DEVNULL).strip()
+    except (OSError, subprocess.CalledProcessError):
+        commit = json.loads(Path("src/hp_atp/defaults/build-revision.json").read_text(encoding="utf-8"))["commit"]
     lock = Path("packaging/windows-py312.lock").read_bytes()
     stamp = {
         "software_version": version,

@@ -102,8 +102,6 @@ def check_package(path: Path, current, publisher, destination: Path | None = Non
             output = destination.joinpath(*parts) if destination else None
             if output:
                 output.parent.mkdir(parents=True, exist_ok=True)
-            with package.open(info) as source:
-                checksum = hashlib.file_digest(source, "sha256").hexdigest() if output is None else None
             if output:
                 sha = hashlib.sha256()
                 with package.open(info) as source, output.open("xb") as dest:
@@ -111,6 +109,9 @@ def check_package(path: Path, current, publisher, destination: Path | None = Non
                         dest.write(chunk)
                         sha.update(chunk)
                 checksum = sha.hexdigest()
+            else:
+                with package.open(info) as source:
+                    checksum = hashlib.file_digest(source, "sha256").hexdigest()
             if checksum != digest:
                 raise ValueError(f"SHA256 mismatch: {name}")
         return target

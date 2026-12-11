@@ -10,6 +10,8 @@ from tempfile import TemporaryDirectory
 import tomllib
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
+from offline_wheels import digest, inventory
+
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE_FILES = {
     "src": {".py", ".json", ".png"},
@@ -31,7 +33,7 @@ def requirements():
 
 
 def source_files():
-    for name in ("README.md", "main.py", "pyproject.toml"):
+    for name in ("README.md", "main.py", "launcher.py", "pyproject.toml"):
         yield ROOT / name
     for directory, suffixes in SOURCE_FILES.items():
         for path in sorted((ROOT / directory).rglob("*")):
@@ -51,6 +53,7 @@ def revision_file():
 
 def prepare(output):
     output.parent.mkdir(parents=True, exist_ok=True)
+    print("[1/3] Downloading locked Windows x64 wheels", flush=True)
     with TemporaryDirectory(prefix="thermolab-offline-", dir=output.parent) as work:
         staging = Path(work)
         wheelhouse = staging / "wheels"
@@ -68,8 +71,11 @@ def prepare(output):
         actual = {tuple(path.name.lower().split("-", 2)[:2]) for path in wheelhouse.glob("*.whl")}
         if pinned != actual:
             raise OSError(f"Windows dependency lock drift: {sorted(pinned ^ actual)}")
+        wheels = inventory(wheelhouse)
+        print(f"[2/3] Verified {len(wheels)} locked wheels; creating archive", flush=True)
         archive = staging / output.name
         with ZipFile(archive, "w", compression=ZIP_DEFLATED) as package:
+            package.writestr("wheels/manifest.json", json.dumps({"lock_sha256": digest(lock), "wheels": wheels}))
             revision = revision_file()
             for path in source_files():
                 if path.name != "build-revision.json":
@@ -78,12 +84,16 @@ def prepare(output):
                 package.writestr("src/hp_atp/defaults/build-revision.json", revision)
             for path in sorted(wheelhouse.glob("*.whl")):
                 package.write(path, Path("wheels") / path.name, compress_type=ZIP_STORED)
+        with ZipFile(archive) as package:
+            if damaged := package.testzip():
+                raise OSError(f"Archive verification failed: {damaged}")
         archive.replace(output)
 
 
 def main():
+    version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=ROOT / "dist/ThermoLab_Offline.zip")
+    parser.add_argument("--output", type=Path, default=ROOT / f"dist/ThermoLab_Offline_v{version}.zip")
     args = parser.parse_args()
     if sys.version_info[:2] != (3, 12) or sysconfig.get_platform() != "win-amd64":
         parser.exit(1, "Run this script with Windows x64 Python 3.12 (py -3.12).\n")
@@ -94,7 +104,7 @@ def main():
         prepare(output)
     except (OSError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Offline package build failed: {error}\n")
-    print(output)
+    print(f"[3/3] Complete: {output} ({output.stat().st_size:,} bytes)")
 
 
 if __name__ == "__main__":
