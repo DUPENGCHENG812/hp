@@ -1,4 +1,4 @@
-from concurrent.futures import ThreadPoolExecutor
+﻿from concurrent.futures import ThreadPoolExecutor
 from csv import Error as CSVError
 from dataclasses import asdict
 from datetime import datetime
@@ -6,7 +6,7 @@ import json
 from math import isfinite, log10
 from pathlib import Path
 from threading import Event
-from time import monotonic
+from time import monotonic, time
 
 import numpy as np
 import pyqtgraph as pg
@@ -14,7 +14,7 @@ from PySide6.QtCore import QEvent, QSettings, QSize, Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QApplication, QColorDialog, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
-    QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMenu, QPushButton,
+    QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton,
     QSizePolicy, QToolButton, QVBoxLayout, QWidget,
 )
 from pyqtgraph.exporters import ImageExporter
@@ -22,6 +22,7 @@ from pyqtgraph.exporters import ImageExporter
 from hp_atp.acquisition.trend_buffer import LiveTrendBuffer, read_history
 from hp_atp.gui import theme
 from hp_atp.gui.trend_axes import AxisDialog, AxisSpec, axis_layout, convert_value, units_compatible
+from hp_atp.gui.trend_events import CATEGORIES, CATEGORY_COLORS, TrendEventStore
 
 
 class TrendChart(pg.GraphicsLayoutWidget):
@@ -29,6 +30,7 @@ class TrendChart(pg.GraphicsLayoutWidget):
 
     cursor_moved = Signal(object, bool)
     maximize_requested = Signal()
+    event_clicked = Signal(object)
 
     def __init__(self, time_label: str, *, compact=False) -> None:
         super().__init__()
@@ -44,6 +46,8 @@ class TrendChart(pg.GraphicsLayoutWidget):
         self.position = None
         self.has_data = False
         self.stability_regions = ()
+        self.event_lines = []
+        self.event_signature = None
         self.scene().sigMouseMoved.connect(self.move_cursor)
 
     def sizeHint(self) -> QSize:
@@ -137,6 +141,26 @@ class TrendChart(pg.GraphicsLayoutWidget):
             if visible:
                 region.setRegion((start, end))
             region.setVisible(visible)
+
+    def set_events(self, events):
+        """Draw one vertical marker per visible event, rebuilding only on change."""
+        signature = tuple((event.timestamp, event.label) for event in events)
+        if signature == self.event_signature:
+            return
+        self.event_signature = signature
+        for line in self.event_lines:
+            self.plot.removeItem(line)
+        self.event_lines = []
+        for event in events:
+            color = CATEGORY_COLORS.get(event.category, theme.MUTED)
+            line = pg.InfiniteLine(pos=event.timestamp, angle=90, movable=False,
+                                   pen=pg.mkPen(color, width=1, style=Qt.PenStyle.DotLine))
+            line.setZValue(40)
+            stamp = datetime.fromtimestamp(event.timestamp).astimezone().strftime("%H:%M:%S")
+            line.setToolTip(f"{stamp} · {event.label}" + (f"\n{event.detail}" if event.detail else ""))
+            line.sigClicked.connect(lambda _line, target=event: self.event_clicked.emit(target))
+            self.plot.addItem(line, ignoreBounds=True)
+            self.event_lines.append(line)
 
     def align_axes(self) -> None:
         primary = self.plot.getViewBox()
@@ -240,6 +264,10 @@ class TrendPage(QWidget):
         self.profile_selection = tuple(initial)
         self.profile_key = f"trendProfile/{title}"
         self.preferences = QSettings(str(preference_path), QSettings.Format.IniFormat) if preference_path else None
+        self.events = TrendEventStore()
+        stored_categories = self.read_setting("events/categories")
+        self.event_categories = ({category for category in stored_categories if category in CATEGORIES}
+                                 if isinstance(stored_categories, list) else set(CATEGORIES))
         self.dirty = True
         self.custom_minutes = 15
         self.peer = None
@@ -321,6 +349,15 @@ class TrendPage(QWidget):
                             ("trend_template_load", self.load_template),
                             ("trend_template_delete", self.delete_template)):
             templates.addAction(tr(key), action)
+        events = menu.addMenu(tr("trend_events"))
+        for category in CATEGORIES:
+            action = events.addAction(tr(f"event_{category}"))
+            action.setCheckable(True)
+            action.setChecked(category in self.event_categories)
+            action.toggled.connect(lambda checked, name=category: self.set_event_category(name, checked))
+        events.addSeparator()
+        events.addAction(tr("trend_event_mark"), self.mark_event)
+        events.addAction(tr("trend_event_clear"), self.clear_events)
         for key, callback in (("live", self.live), ("open_history", self.open_history), ("color", self.color)):
             menu.addAction(tr(key), callback)
         self.export_button = menu.addAction(tr("export_png"), self.export)
@@ -371,6 +408,7 @@ class TrendPage(QWidget):
         self.readout.hide()
         self.graph.cursor_moved.connect(self.hover)
         self.graph.maximize_requested.connect(self.maximize_requested.emit)
+        self.graph.event_clicked.connect(self.show_event)
         self.plots = {}
         self.curves = {}
         if profile := self.read_setting(self.profile_key):
@@ -491,6 +529,38 @@ class TrendPage(QWidget):
     def set_reference_range(self, enabled):
         self.include_references = enabled
         self.update_references()
+        self.invalidate()
+
+    def set_event_category(self, category, checked):
+        if category not in CATEGORIES:
+            return
+        (self.event_categories.add if checked else self.event_categories.discard)(category)
+        self.write_setting("events/categories", sorted(self.event_categories))
+        self.graph.event_signature = None
+        self.invalidate()
+
+    def record_event(self, category, label, detail="", timestamp=None):
+        event = self.events.add(time() if timestamp is None else timestamp, category, label, detail)
+        if event is not None:
+            self.graph.event_signature = None
+            self.invalidate()
+        return event
+
+    def mark_event(self):
+        note, accepted = QInputDialog.getText(self, self.tr("trend_event_mark"), self.tr("trend_event_note"))
+        if accepted and note.strip():
+            self.record_event("user", note.strip(), detail=self.tr("trend_event_manual"))
+
+    def show_event(self, event):
+        stamp = datetime.fromtimestamp(event.timestamp).astimezone().strftime("%Y-%m-%d %H:%M:%S")
+        text = f"{stamp}\n{self.tr(f'event_{event.category}')} · {event.label}"
+        if event.detail:
+            text += f"\n{event.detail}"
+        QMessageBox.information(self, self.tr("trend_event_details"), text)
+
+    def clear_events(self):
+        self.events = TrendEventStore()
+        self.graph.event_signature = None
         self.invalidate()
 
     def update_references(self):
@@ -750,6 +820,7 @@ class TrendPage(QWidget):
         self.graph.setSizePolicy(previous.sizePolicy())
         self.graph.cursor_moved.connect(self.hover)
         self.graph.maximize_requested.connect(self.maximize_requested.emit)
+        self.graph.event_clicked.connect(self.show_event)
         if previous.compact:
             self.empty.setParent(self.graph.viewport())
         self.readout.setParent(self.graph.viewport())
@@ -823,6 +894,7 @@ class TrendPage(QWidget):
                              if (times := curve.getData()[0]) is not None and len(times)), default=newest)
                 self.graph.plot.setXRange(min(first, newest - 0.5), newest + 0.5, padding=0)
         self.rendered_revision = series.revision
+        self.graph.set_events(self.events.visible(self.event_categories))
         self.last_draw = now
         self.graph.set_populated_axes(populated_units)
         self.export_button.setEnabled(bool(populated_units))

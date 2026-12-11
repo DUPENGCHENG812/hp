@@ -111,6 +111,8 @@ def run(args):
             pump(app, 8.0)
             window.refresh()
             window.refresh()
+            window.trend.record_event("user", "試験開始", "Phase 3 screenshot mark")
+            window.refresh()
             capture(window, args.output, "home", meta=meta, args=args)
 
             window.home.maximize_region("trend")

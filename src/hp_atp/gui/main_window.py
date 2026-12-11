@@ -201,7 +201,9 @@ class MainWindow(QMainWindow):
                                          initial=("sa_temperature", "sh"), compact=True, title="trend_secondary",
                                          preference_path=self.paths.dashboard)
         self.secondary_trend.buffer = self.trend.buffer
+        self.secondary_trend.events = self.trend.events
         self.trend.link(self.secondary_trend)
+        self._event_state = {}
         self.experiment = ExperimentPage(
             self.tr_key, self.recorder, session, self.open_trend, self.calculation_context,
             current_fluid=lambda: self.property_service.config.fluid,
@@ -1526,10 +1528,19 @@ class MainWindow(QMainWindow):
 
     def show_stability(self, result):
         tr = self.tr_key
+        if self._event_state.get("stable_since") != result.stable_since:
+            self._event_state["stable_since"] = result.stable_since
+            if result.stable_since is not None:
+                start = datetime.fromtimestamp(result.stable_since, UTC).astimezone().strftime("%H:%M:%S")
+                self.trend.record_event("stability", tr("event_stability"),
+                                        f"{tr('stability_valid_since')} {start}")
         if not self.stability.settings.key:
             self.home.stability_summary.setText("—")
             return
         label = tr(result.status)
+        if self.stability.settings.key:
+            label = (f"{self.tr_key(self.stability.settings.key)} · {label} · "
+                     f"{self.stability.settings.window_s:g} s")
         if result.span is not None:
             label += f" · Δ {result.span:.4g} · σ {result.stddev:.4g} · d/dt {result.slope:.4g}/s"
         if result.valid_since is not None:
@@ -1587,6 +1598,7 @@ class MainWindow(QMainWindow):
                      "reconnecting": "warning", "timeout": "danger", "error": "danger"}
             statuses["connection"] = (self.tr_key("link_" + logger_state), tones.get(logger_state, "neutral"))
             statuses["status"] = (self.tr_key("hardware_monitor_only"), "primary")
+        self.record_status_events(statuses, state, connected)
         if self.stack.currentWidget() is self.home:
             self.home.update_indicators(self.monitor_frame, self.monitor_catalog(), self.measurements.control_inputs)
             self.show_stability(self._stability_result)
@@ -1688,6 +1700,31 @@ class MainWindow(QMainWindow):
         if force or self.stack.currentIndex() == self.pages["manual"]:
             self.render_manual(manual_control, connected, testing, state)
 
+    def record_status_events(self, statuses, state, connected):
+        """Publish run, control, protection and communication transitions to the trend."""
+        tr = self.tr_key
+        summary = self.control_status
+        protection = summary.get("protection") or ("stop" if self.session.alarm else "clear")
+        pairs = (
+            ("record", self.recorder.state, "run", tr("event_run"),
+             f"{tr('record_state')} · {self.recorder.state}"),
+            ("session", str(state), "run", tr("event_run"), tr(str(state))),
+            ("mode", self.run_modes.mode.name, "control", tr("event_control"), self.run_modes.mode.name),
+            ("control", summary.get("state"), "control", tr("event_control"),
+             f"{tr(str(summary.get('state', 'Standby')))} · {self.tr_key(self.control_modes.currentData())}"),
+            ("protection", protection, "protection", tr("event_protection"),
+             statuses.get("alarm", ("", ""))[0]),
+            ("comm", connected, "comm", tr("event_comm"),
+             tr("monitor_virtual_connected") if connected else tr("disconnected")),
+        )
+        seeding = not self._event_state
+        for key, value, category, label, detail in pairs:
+            if self._event_state.get(key) == value:
+                continue
+            self._event_state[key] = value
+            if not seeding:
+                self.trend.record_event(category, label, detail)
+
     def update_alarm_banner(self, alarm, connected):
         """Keep the software emergency stop and the active alarm in the fixed top bar."""
         simulation = self.run_modes.mode == RunMode.SIMULATION
@@ -1715,6 +1752,13 @@ class MainWindow(QMainWindow):
                     if (sample := frame.get(f"fb_{key}")) and sample.valid}
         sent = {key: sample.value_si for key in self.session.config.actuators
                 if (sample := frame.get(f"sent_{key}")) and sample.valid}
+        for key, value in sent.items():
+            previous = self._event_state.get(f"sent_{key}")
+            self._event_state[f"sent_{key}"] = value
+            step = self.session.config.actuators[key].step or 1e-9
+            if previous is not None and value is not None and abs(value - previous) >= step:
+                self.trend.record_event("actuator", self.tr_key(key),
+                                        f"{self.tr_key('command')} {value:g}")
         statuses = {key: ("SIMULATED" if connected and not testing else
                           frame[f"fb_{key}"].invalid_reason or "logger_received" if f"fb_{key}" in frame else "data_offline")
                     for key in self.session.config.actuators}
