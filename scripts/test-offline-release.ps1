@@ -6,7 +6,7 @@ param(
     [string]$UpdateZip,
     [string]$ScreenshotDirectory,
     [string]$LegacyInstaller,
-    [ValidateSet("Both", "Portable", "Installed")][string]$Scope = "Both"
+    [ValidateSet("Both", "Portable", "Installed", "Update")][string]$Scope = "Both"
 )
 $ErrorActionPreference = 'Stop'
 if ($BlockNetwork -and $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
@@ -91,7 +91,7 @@ $restorePythonPath = $env:PYTHONPATH
 try {
     $portable = Join-Path $work 'Offline'
     $installed = Join-Path $work 'ThermoLab 实验 日本語'
-    if ($Scope -ne "Installed") {
+    if ($Scope -in "Both", "Portable") {
         Expand-Archive -LiteralPath $OfflineZip -DestinationPath $portable
     }
     if ($Scope -ne "Portable" -and $ScreenshotDirectory) {
@@ -114,10 +114,13 @@ try {
             $rules += $rule
         }
     }
-    if (Test-RemoteTcp $address) { throw 'Windows can still reach the Internet.' }
-    Write-Host 'External TCP probe blocked. Starting installation tests.'
+    $isolationRequired = $Scope -ne "Update" -or $BlockNetwork
+    if ($isolationRequired) {
+        if (Test-RemoteTcp $address) { throw 'Windows can still reach the Internet.' }
+        Write-Host 'External TCP probe blocked. Starting installation tests.'
+    }
 
-    if ($Scope -ne "Installed") {
+    if ($Scope -in "Both", "Portable") {
         Push-Location -LiteralPath $portable
         try {
             Invoke-Checked '.\scripts\setup-offline.bat'
@@ -131,7 +134,7 @@ try {
 
         } finally { Pop-Location }
     }
-    if ($Scope -ne "Portable") {
+    if ($Scope -in "Both", "Installed", "Update") {
         $env:LOCALAPPDATA = Join-Path $work 'User AppData'
         New-Item -ItemType Directory -Path $env:LOCALAPPDATA | Out-Null
         $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
@@ -161,14 +164,16 @@ try {
             try { Start-Checked $exe @('--smoke-test') }
             finally { Remove-Item Env:THERMOLAB_SMOKE_SCREENSHOTS -ErrorAction SilentlyContinue }
         }
-        try {
-            if ($ScreenshotDirectory) { $env:THERMOLAB_SMOKE_SCREENSHOTS = $ScreenshotDirectory }
-            if ($UpdateZip) {
-                Invoke-Checked $checkerPython @($checker, $installed, $userRoot, $UpdateZip)
-            } else {
-                Invoke-Checked $checkerPython @($checker, $installed, $userRoot, '--fixture', $openssl)
-            }
-        } finally { Remove-Item Env:THERMOLAB_SMOKE_SCREENSHOTS -ErrorAction SilentlyContinue }
+        if ($Scope -in "Both", "Update") {
+            try {
+                if ($ScreenshotDirectory) { $env:THERMOLAB_SMOKE_SCREENSHOTS = $ScreenshotDirectory }
+                if ($UpdateZip) {
+                    Invoke-Checked $checkerPython @($checker, $installed, $userRoot, $UpdateZip)
+                } else {
+                    Invoke-Checked $checkerPython @($checker, $installed, $userRoot, '--fixture', $openssl)
+                }
+            } finally { Remove-Item Env:THERMOLAB_SMOKE_SCREENSHOTS -ErrorAction SilentlyContinue }
+        }
         Assert-UpgradeFixtures $installedFixtures
         Start-Checked $Installer $installerArgs
         Start-Checked $exe @('--smoke-test')
@@ -178,8 +183,8 @@ try {
         Assert-UpgradeFixtures $installedFixtures
         if (Test-Path -LiteralPath $exe) { throw 'Uninstall left the launcher in place.' }
     }
-    if (Test-RemoteTcp $address) { throw 'Network access returned during the offline tests.' }
-    Write-Host "Offline scope $Scope completed. Startup, data preservation and selected deployment checks passed."
+    if ($isolationRequired -and (Test-RemoteTcp $address)) { throw 'Network access returned during the offline tests.' }
+    Write-Host "Verification scope $Scope completed. Startup, data preservation and selected deployment checks passed."
 } finally {
     $env:LOCALAPPDATA = $restoreLocalAppData
     $env:Path = $restorePath

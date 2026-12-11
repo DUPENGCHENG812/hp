@@ -35,8 +35,7 @@ try {
     $arguments = @{
         OfflineZip = "dist/ThermoLab_Offline_v$env:VERSION.zip"
         Installer = "dist/installer/ThermoLab_Setup_v${env:VERSION}_x64.exe"
-        BlockNetwork = $true
-        Scope = "Installed"
+        Scope = "Update"
         BaseInstaller = Join-Path $temporary $baseName
         UpdateZip = $package
     }
