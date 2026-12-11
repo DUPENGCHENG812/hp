@@ -16,6 +16,7 @@ dependencies = [
     "numpy>=1.25,<3",
     "openpyxl>=3.1,<4",
     "pyserial>=3.5,<4",
+    "duckdb==1.4.3",
 ]
 
 [project.optional-dependencies]

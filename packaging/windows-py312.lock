@@ -4,6 +4,7 @@ colorama==0.4.6
 contourpy==1.4.0
 ctREFPROP==0.10.5
 cycler==0.12.1
+duckdb==1.4.3
 et-xmlfile==2.0.0
 fonttools==4.69.1
 iniconfig==2.3.1
