@@ -57,6 +57,18 @@ def convert_value(value, original, target, *, difference=False):
     return (value * scale + (0 if difference else offset - bias)) / ratio
 
 
+def convert_checked(value, original, target, *, difference=False):
+    """Return None when the two units are not known-compatible instead of relabelling."""
+    if original == target:
+        return value
+    source, destination = UNITS.get(original), UNITS.get(target)
+    if source is None or destination is None or source[0] != destination[0]:
+        return None
+    _, scale, offset = source
+    _, ratio, bias = destination
+    return (value * scale + (0 if difference else offset - bias)) / ratio
+
+
 def axis_layout(selected, variables, configured, bindings, palette):
     axes = {item.key: item for item in configured}
     resolved = {}

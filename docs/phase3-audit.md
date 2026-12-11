@@ -75,3 +75,10 @@
 ## 结论
 
 Phase 3 的源码实现与自动化测试主体完成；3G 的交互细化、3H、性能压力测试与 Windows 实机验收仍未完成。不得据此声明 Phase 3 全部验收通过，也不据此开始 Phase 4 或发布 Release。
+## 源码审查复核（本轮）
+
+- `history_metadata` 改为读取真实 `config["values"]["registry"]`，验收脚本断言真实归档存在该结构。
+- 元数据按 `(run_id, config_id, measurement_id)` 建立，多个 ConfigVersion 的名称/单位/温差属性不再互相覆盖。
+- 历史单位换算使用与实时趋势相同的 `convert_checked`；未知单位组合保留源单位，不再默认倍率 1 后改标签。
+- 历史缓存容量按“实际点 + 插入的 NaN 断点 + 余量”计算。
+- 新增单元测试与真实归档验收覆盖上述行为。

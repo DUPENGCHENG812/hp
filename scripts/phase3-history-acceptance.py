@@ -109,6 +109,8 @@ def run(args):
             from hp_atp.storage.archive import Archive
             archive = Archive(page.root)
             run = archive.list("runs")[0]
+            configs = archive.list("configs", run_id=run["id"])
+            assert configs and configs[-1]["values"]["registry"]["items"], "archived configuration lacks registry"
             start = datetime.fromisoformat(run["start"]) + timedelta(seconds=1)
             archive.interval(run, start, start + timedelta(seconds=2), "manual", {"notes": "acceptance"})
             capture(window, args.output, "history-list", meta, (1920, 1080))

@@ -4,7 +4,7 @@ from math import isnan
 
 import pytest
 
-from hp_atp.gui.archive_page import history_display, history_metadata, history_series
+from hp_atp.gui.archive_page import history_capacity, history_display, history_metadata, history_series
 
 
 def test_history_display_separates_absolute_temperature_from_difference():
@@ -35,26 +35,43 @@ def test_history_metadata_reads_configs_and_ignores_legacy_shapes():
         def list(self, table, *, run_id=None):
             assert table == "configs" and run_id == "run-1"
             return [
-                {"registry": {
+                {"id": "cfg-1", "values": {"registry": {
                     "items": [{"id": "high", "name": "高圧", "unit": "Pa", "display_unit": "MPa(a)",
                                "kind": "pressure"}],
                     "analysis": {"formulas": [{"key": "superheat", "name": "過熱度", "unit": "K"}]},
-                }},
+                }}},
+                {"id": "cfg-2", "values": {"registry": {
+                    "items": [{"id": "high", "name": "高圧", "unit": "Pa", "display_unit": "kPa",
+                               "kind": "pressure"}],
+                    "analysis": {},
+                }}},
                 ["legacy"],
             ]
 
     metadata = history_metadata(StubArchive(), ["run-1"])
-    assert metadata[("run-1", "high")]["unit"] == "MPa(a)"
-    assert metadata[("run-1", "superheat")]["delta"] is True
+    assert metadata[("run-1", "cfg-1", "high")]["unit"] == "MPa(a)"
+    assert metadata[("run-1", "cfg-2", "high")]["unit"] == "kPa"
+    assert metadata[("run-1", "cfg-1", "superheat")]["delta"] is True
 
 
 def test_history_series_keeps_invalid_rows_as_nan():
     rows = [
-        ("run-1", "high", "2026-01-01T00:00:00+00:00", 4.5e6, "Pa", 1, None),
-        ("run-1", "high", "2026-01-01T00:00:01+00:00", None, "Pa", 0, "stale"),
-        ("run-1", "high", "2026-01-01T00:00:02+00:00", 4.6e6, "Pa", 1, None),
+        ("run-1", "cfg-1", "high", "2026-01-01T00:00:00+00:00", 4.5e6, "Pa", 1, None),
+        ("run-1", "cfg-1", "high", "2026-01-01T00:00:01+00:00", None, "Pa", 0, "stale"),
+        ("run-1", "cfg-1", "high", "2026-01-01T00:00:02+00:00", 4.6e6, "Pa", 1, None),
     ]
-    points = history_series(rows)[("run-1", "high", "Pa")]
+    points = history_series(rows)[("run-1", "cfg-1", "high", "Pa")]
     assert len(points) == 3
     assert isnan(points[1][1])
     assert points[0][1] == 4.5e6 and points[2][1] == 4.6e6
+
+
+def test_unknown_unit_pairs_keep_the_source_label():
+    unit, transform, _ = history_display("rpm", "rpm", {"unit": "kg/h"})
+    assert unit == "rpm"
+    assert transform(950) == 950
+
+
+def test_history_capacity_counts_inserted_nan_gaps():
+    groups = {("run", "cfg", "high", "Pa"): [(0.0, 1.0), (1.0, 2.0), (100.0, 3.0)]}
+    assert history_capacity(groups, 10.0) == 6  # 3 points + 1 gap row + 2 headroom

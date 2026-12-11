@@ -194,7 +194,7 @@ def trend_query(db, archive, selection, bucket_ms):
                    ORDER BY value_si DESC NULLS LAST, observed_at DESC, sequence DESC) AS high
                 FROM data
             )
-            SELECT run_id, measurement_id, observed_at, value_si, unit_si, valid, reason
+            SELECT run_id, config_id, measurement_id, observed_at, value_si, unit_si, valid, reason
             FROM ranked WHERE kind = 'status' OR low = 1 OR high = 1
             ORDER BY run_id, measurement_id, observed_at, sequence""",
         [bucket_ms, *args],

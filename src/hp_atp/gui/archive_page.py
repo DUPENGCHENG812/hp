@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
 )
 
 from hp_atp.gui.trend import TrendPage
+from hp_atp.gui.trend_axes import convert_checked
 from hp_atp.storage.archive import RETENTION_MODES, Archive, atomic_json, utc
 from hp_atp.storage.archive_analysis import recalculate_formula
 from hp_atp.storage.archive_maintenance import (
@@ -191,30 +192,27 @@ EVENT_CATEGORY = {"start": "run", "stop": "run", "pause": "run", "resume": "run"
                   "condition_change": "control", "configuration_change": "control"}
 
 
-UNIT_CONVERSION = {("Pa", "MPa(a)"): (1e-6, 0.0), ("K", "°C"): (1.0, -273.15),
-                   ("K", "K"): (1.0, 0.0), ("m³/s", "m³/h"): (3600.0, 0.0)}
-
-
 def history_display(channel, unit, meta=None):
-    """Map archived SI values to the display units recorded in the experiment configuration."""
+    """Use the unit converter shared with live trends; unknown pairs keep the source unit."""
     name = channel.rsplit(":", 1)[-1].strip().lower()
+    source = unit or ""
     display = (meta or {}).get("unit") or ""
     delta = bool((meta or {}).get("delta"))
     if not display:
-        if unit == "Pa" and name in PRESSURE_ROLES:
+        if source == "Pa" and name in PRESSURE_ROLES:
             display = "MPa(a)"
-        elif unit == "K" and name in DELTA_ROLES:
+        elif source == "K" and name in DELTA_ROLES:
             display, delta = "K", True
-        elif unit == "K":
+        elif source == "K":
             display = "°C"
-        elif unit == "m³/s":
+        elif source == "m³/s":
             display = "m³/h"
         else:
-            display = unit or ""
-    scale, offset = UNIT_CONVERSION.get((unit, display), (1.0, 0.0))
-    if unit == "K" and display == "K":
-        delta = True
-    return display, lambda value: value * scale + offset, delta
+            display = source
+    if display != source and convert_checked(0.0, source, display, difference=delta) is None:
+        display = source
+    return display, (lambda value: convert_checked(value, source, display, difference=delta)
+                     if source != display else value), delta
 
 
 def history_label(channel, meta=None):
@@ -222,22 +220,23 @@ def history_label(channel, meta=None):
 
 
 def history_metadata(archive, run_ids):
-    """Read measurement names and units from the archived experiment configurations."""
+    """Read measurement names/units per run and configuration version."""
     metadata = {}
     for run_id in run_ids:
         for config in archive.list("configs", run_id=run_id):
-            if not isinstance(config, dict):
+            if not isinstance(config, dict) or not isinstance(config.get("values"), dict):
                 continue
-            registry = config.get("registry") or {}
+            registry = config["values"].get("registry") or {}
+            config_id = config.get("id")
             for item in registry.get("items", ()):
-                metadata[(run_id, item.get("id"))] = {
+                metadata[(run_id, config_id, item.get("id"))] = {
                     "name": item.get("name"),
                     "unit": item.get("display_unit") or item.get("unit"),
                     "kind": item.get("kind"),
                     "delta": item.get("kind") in ("sh", "sc", "approach", "temperature_difference"),
                 }
             for formula in (registry.get("analysis") or {}).get("formulas", ()):
-                metadata[(run_id, formula.get("key"))] = {
+                metadata[(run_id, config_id, formula.get("key"))] = {
                     "name": formula.get("name"), "unit": formula.get("unit"),
                     "kind": "formula", "delta": formula.get("unit") == "K",
                 }
@@ -245,13 +244,23 @@ def history_metadata(archive, run_ids):
 
 
 def history_series(rows):
-    """Group archive rows into time/value series and keep invalid or missing spans as NaN."""
+    """Group archive rows by run and configuration version, keeping invalid spans as NaN."""
     grouped = {}
-    for run, channel, stamp, value, unit, valid, _ in rows:
+    for run, config, channel, stamp, value, unit, valid, _ in rows:
         moment = datetime.fromisoformat(portable(stamp)).timestamp()
-        grouped.setdefault((run, channel, unit), []).append(
+        grouped.setdefault((run, config, channel, unit), []).append(
             (moment, value if valid and value is not None else float("nan")))
     return grouped
+
+
+def history_capacity(groups, gap):
+    """Ring capacity must include the NaN rows inserted for missing spans."""
+    capacity = 1
+    for points in groups.values():
+        stamps = sorted(stamp for stamp, _ in points)
+        gaps = sum(1 for a, b in zip(stamps, stamps[1:]) if b - a > gap)
+        capacity = max(capacity, len(stamps) + gaps)
+    return capacity + 2
 
 
 class ArchivePage(QWidget):
@@ -755,25 +764,36 @@ class ArchivePage(QWidget):
                 self.output.setCurrentIndex(0)
                 return
             variables, difference_keys, keys = {}, set(), {}
-            for index, (run, channel, unit) in enumerate(groups):
-                meta = metadata.get((run, channel))
+            versions = {}
+            for run, config, channel, unit in groups:
+                versions[(run, channel)] = versions.get((run, channel), 0) + 1
+            for index, (run, config, channel, unit) in enumerate(groups):
+                meta = metadata.get((run, config, channel))
                 display_unit, transform, delta = history_display(channel, unit, meta)
-                key = f"{index}:{run}:{channel}"
-                variables[key] = (f"{history_label(channel, meta)} [{display_unit}] · {run[:8]}",
+                key = f"{index}:{run}:{config}:{channel}"
+                suffix = f" · {config[:8]}" if versions.get((run, channel), 0) > 1 else ""
+                variables[key] = (f"{history_label(channel, meta)} [{display_unit}] · {run[:8]}{suffix}",
                                   display_unit, transform)
-                keys[(run, channel, unit)] = key
+                keys[(run, config, channel, unit)] = key
                 if delta:
                     difference_keys.add(key)
-            capacity = max((len(points) for points in groups.values()), default=1) + 2
+
+            def appended(points):
+                ordered = sorted(points)
+                stamps = [stamp for stamp, _ in ordered]
+                steps = sorted(b - a for a, b in zip(stamps, stamps[1:]) if b > a)
+                gap = max(2.0, steps[len(steps) // 2] * 3) if steps else 2.0
+                gaps = sum(1 for a, b in zip(stamps, stamps[1:]) if b - a > gap)
+                return len(ordered) + gaps
+
+            gap = max(2.0, bucket * 3)
+            capacity = history_capacity(groups, gap)
             trend = TrendPage(self.tr, variables, capacity=capacity, initial=tuple(variables),
                               difference_keys=difference_keys)
             trend.span.setCurrentIndex(max(0, trend.span.findData(0)))
             for group, points in groups.items():
                 key = keys[group]
                 ordered = sorted(points)
-                stamps = [stamp for stamp, _ in ordered]
-                steps = sorted(b - a for a, b in zip(stamps, stamps[1:]) if b > a)
-                gap = max(2.0, steps[len(steps) // 2] * 3) if steps else 2.0
                 previous = None
                 for stamp, value in ordered:
                     if previous is not None and stamp - previous > gap:

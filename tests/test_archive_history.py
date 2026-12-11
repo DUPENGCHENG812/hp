@@ -1,4 +1,4 @@
-from dataclasses import replace
+﻿from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -42,7 +42,7 @@ def test_history_filters_and_wide_statistics(recording):
         assert data[1][5:12] == (-4., -4., -4., 0., 1, 2, .5)
         assert data[0][12:] == (None, None, None, None, 0, 0, None)
         trend = trend_query(db, archive, view, 10000).fetchall()
-        assert {row[3] for row in trend} == {None, -4., 21.}
+        assert {row[4] for row in trend} == {None, -4., 21.}
         assert raw_query(db, archive, replace(view, valid=False), ("value_si",)).fetchall() == [(None,)]
         assert raw_query(db, archive, replace(view, device_ids=("'; DROP TABLE runs; --",)),
                          ("value_si",)).fetchall() == []
