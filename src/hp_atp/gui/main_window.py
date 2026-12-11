@@ -15,6 +15,8 @@ from PySide6.QtWidgets import (
 )
 
 from hp_atp import APP_NAME
+from hp_atp.core.build_info import build_identity
+from hp_atp.gui.archive_page import ArchivePage
 from hp_atp.acquisition.circuit_readings import CircuitReadings
 from hp_atp.acquisition.airflow import AIRFLOW_CHANNELS
 from hp_atp.acquisition.runtime import poll_inputs, simulation_frame
@@ -206,6 +208,12 @@ class MainWindow(QMainWindow):
         experiment_tabs = QTabWidget()
         experiment_tabs.addTab(self.plans, self.tr_key("plan_tab"))
         experiment_tabs.addTab(self.experiment, self.tr_key("record_tab"))
+        self.archive_page = ArchivePage(
+            self.paths.settings.with_name("archive.json"), self.recorder.root / "ThermoLab_Data",
+            lambda: self.engine,
+        ) if background else None
+        if self.archive_page:
+            experiment_tabs.addTab(self.archive_page, "長期データ")
         experiment_tabs.currentChanged.connect(lambda _: self.experiment.update_controls())
         experiment_page = QWidget()
         experiment_layout = QVBoxLayout(experiment_page)
@@ -316,6 +324,12 @@ class MainWindow(QMainWindow):
         model = ExperimentRuntime(session, self.recorder, self.property_service, readings,
                                   self.circuit_logger, self.diagnostics, self.stability.settings,
                                   lambda key: labels.get(key, key))
+        self.recorder.archive_root = self.archive_page.root
+        self.recorder.archive_rotation = self.archive_page.preferences.rotation
+        self.recorder.archive_project = self.archive_page.preferences.project_id
+        model.recording_apparatus = self.archive_page.preferences.apparatus
+        model.recording_build = build_identity()
+        model.recording_circuit = asdict(self.active_circuit) if self.active_circuit else None
         model.test_path = self.paths.settings.with_name("protection-test.jsonl")
         model.configure(self.measurements.view(), self.monitor_catalog())
         self.engine = RuntimeThread(model, session.config.sample_ms / 1000)
@@ -330,6 +344,7 @@ class MainWindow(QMainWindow):
         self._runtime_controls = None
         self.timer.start(min(100, session.config.sample_ms))
         self.consume_runtime()
+        self.archive_page.start_recovery()
 
     def synchronize_runtime_options(self):
         options = (self.stack.currentWidget() is self.thermo or
@@ -853,6 +868,8 @@ class MainWindow(QMainWindow):
         self.circuit_name.setText(diagram.name if diagram else (self.circuit_error or self.tr_key("circuit_none")))
         self.settings_hub.update_diagram(diagram)
         self.active_circuit = diagram
+        if self.engine:
+            self.engine.submit("archive_diagram", asdict(diagram) if diagram else None)
         if not self.registry_ready:
             try:
                 legacy = (() if diagram is None else
@@ -1735,6 +1752,8 @@ class MainWindow(QMainWindow):
                 self.recorder.stop()
             except OSError as exc:
                 self.report_recording_failure(exc)
+        if self.archive_page:
+            self.archive_page.close_worker()
         self.experiment.close_worker()
         self.trend.close_worker()
         self.secondary_trend.close_worker()
