@@ -113,6 +113,17 @@ def run(args):
             wait(app, lambda: not page.work, 60)
             assert isinstance(page.history_trend, TrendPage), "history trend did not reuse TrendPage"
             assert page.history_trend.curves, "history trend has no curves"
+            channels = {key.rsplit(":", 2)[-1] for key in page.history_trend.curves}
+            assert {"high", "low", "sa_temperature"}.issubset(channels), channels
+            labels = {page.history_trend.variables[key][0] for key in page.history_trend.curves}
+            units = {label.rsplit("[", 1)[1].split("]")[0] for label in labels}
+            assert "MPa(a)" in units and "°C" in units, units
+            for key in page.history_trend.curves:
+                values = page.history_trend.buffer.series[key].values[:len(page.history_trend.buffer.series[key])]
+                assert len(values) > 0
+            high_key = next(key for key in page.history_trend.curves if key.endswith(":high"))
+            high_values = page.history_trend.buffer.series[high_key].values[:len(page.history_trend.buffer.series[high_key])]
+            assert 1e6 < float(high_values[-1]) < 1e7, high_values[-1]
             page.history_trend.draw()
             pump(app, 0.5)
             capture(window, args.output, "history-trend", meta, (1920, 1080))

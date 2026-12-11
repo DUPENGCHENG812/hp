@@ -185,6 +185,34 @@ def edit_values(parent, title, labels, values=None):
     return None
 
 
+PRESSURE_ROLES = {"high", "low", "suction", "discharge", "eev_in", "hx_out"}
+DELTA_ROLES = {"sh", "sc", "approach", "superheat", "subcool"}
+
+
+def history_display(channel, unit):
+    """Map archived SI values to the operator units used by the live monitor."""
+    name = channel.rsplit(":", 1)[-1].strip().lower()
+    if unit == "Pa" and name in PRESSURE_ROLES:
+        return "MPa(a)", lambda value: value / 1e6, False
+    if unit == "K" and name in DELTA_ROLES:
+        return "K", lambda value: value, True
+    if unit == "K":
+        return "°C", lambda value: value - 273.15, False
+    if unit == "m³/s":
+        return "m³/h", lambda value: value * 3600, False
+    return unit or "", lambda value: value, False
+
+
+def history_series(rows):
+    """Group archive rows into time/value series and keep invalid or missing spans as NaN."""
+    grouped = {}
+    for run, channel, stamp, value, unit, valid, _ in rows:
+        moment = datetime.fromisoformat(portable(stamp)).timestamp()
+        grouped.setdefault((run, channel, unit), []).append(
+            (moment, value if valid and value is not None else float("nan")))
+    return grouped
+
+
 class ArchivePage(QWidget):
     def __init__(self, preferences_path, fallback, runtime, *, legacy_root=None, tr=None):
         super().__init__()
@@ -663,29 +691,39 @@ class ArchivePage(QWidget):
                 return trend_query(db, Archive(self.root), selection, bucket).fetchall()
 
         def render(rows):
-            groups = {}
-            for run, channel, stamp, value, unit, valid, _ in rows:
-                x, y = groups.setdefault((run, channel, unit), ([], []))
-                x.append(datetime.fromisoformat(portable(stamp)).timestamp())
-                y.append(value if valid and value is not None else float("nan"))
-            if not groups:
-                self.message.setText("指定範囲にデータがありません。")
-                return
-            variables = {}
-            for index, (run, channel, unit) in enumerate(groups):
-                label = f"{channel} {unit or ''} · {run[:8]}".strip()
-                variables[f"{index}:{run}:{channel}"] = (label, unit or "", float)
+            groups = history_series(rows)
             while self.history_layout.count():
                 item = self.history_layout.takeAt(0)
                 if item.widget() is not None:
                     item.widget().deleteLater()
-            trend = TrendPage(self.tr, variables, capacity=len(rows) + 2, initial=tuple(variables))
-            trend.span.setCurrentIndex(max(0, trend.span.findData(0)))
-            for index, ((run, channel, _unit), (x, y)) in enumerate(groups.items()):
+            self.history_trend = None
+            if not groups:
+                self.message.setText("指定範囲にデータがありません。")
+                self.output.setCurrentIndex(0)
+                return
+            variables, difference_keys, keys = {}, set(), {}
+            for index, (run, channel, unit) in enumerate(groups):
+                display_unit, transform, delta = history_display(channel, unit)
                 key = f"{index}:{run}:{channel}"
-                for stamp, value in zip(x, y, strict=True):
-                    if isfinite(value):
-                        trend.buffer.append(key, stamp, value)
+                variables[key] = (f"{channel} [{display_unit}] · {run[:8]}", display_unit, transform)
+                keys[(run, channel, unit)] = key
+                if delta:
+                    difference_keys.add(key)
+            trend = TrendPage(self.tr, variables, capacity=len(rows) + 2, initial=tuple(variables),
+                              difference_keys=difference_keys)
+            trend.span.setCurrentIndex(max(0, trend.span.findData(0)))
+            for group, points in groups.items():
+                key = keys[group]
+                ordered = sorted(points)
+                stamps = [stamp for stamp, _ in ordered]
+                steps = sorted(b - a for a, b in zip(stamps, stamps[1:]) if b > a)
+                gap = max(2.0, steps[len(steps) // 2] * 3) if steps else 2.0
+                previous = None
+                for stamp, value in ordered:
+                    if previous is not None and stamp - previous > gap:
+                        trend.buffer.append(key, stamp, float("nan"))
+                    trend.buffer.append(key, stamp, value)
+                    previous = stamp
             self.history_trend = trend
             self.history_layout.addWidget(trend)
             trend.set_channels(tuple(variables))

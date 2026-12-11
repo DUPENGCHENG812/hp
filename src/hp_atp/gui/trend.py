@@ -26,15 +26,28 @@ from hp_atp.gui.trend_events import CATEGORIES, CATEGORY_COLORS, TrendEventStore
 
 
 class TimeAxis(pg.DateAxisItem):
-    """Keep clock labels readable even when zoomed to a few seconds."""
+    """Choose a clock format from the tick spacing while avoiding duplicate labels."""
 
     def tickStrings(self, values, scale, spacing):
         labels = []
+        previous = None
         for value in values:
             try:
-                labels.append(datetime.fromtimestamp(value).astimezone().strftime("%H:%M:%S"))
-            except (OverflowError, OSError, ValueError):
-                labels.append("")
+                moment = datetime.fromtimestamp(float(value)).astimezone()
+                if spacing < 60:
+                    label = f"{moment:%H:%M:%S}"
+                elif spacing < 3600:
+                    label = f"{moment:%H:%M}"
+                elif spacing < 86400:
+                    label = f"{moment:%m-%d %H:%M}"
+                else:
+                    label = f"{moment:%Y-%m-%d}"
+            except (OverflowError, OSError, TypeError, ValueError):
+                label = ""
+            if label and label == previous:
+                label = ""
+            previous = label or previous
+            labels.append(label)
         return labels
 
 
@@ -259,9 +272,11 @@ class TrendPage(QWidget):
     maximize_requested = Signal()
     redraw_interval_s = 0.25
 
-    def __init__(self, tr, variables, capacity=7201, *, initial=("high", "low"), compact=False, title="trend", preference_path=None):
+    def __init__(self, tr, variables, capacity=7201, *, initial=("high", "low"), compact=False, title="trend",
+                 preference_path=None, difference_keys=()):
         super().__init__()
         self.tr, self.variables = tr, variables
+        self.difference_keys = set(difference_keys)
         self.buffer = LiveTrendBuffer(capacity)
         self.history = None
         self.history_path = None
@@ -940,7 +955,8 @@ class TrendPage(QWidget):
     def display_value(self, key, value):
         _, unit, transform = self.variables[key]
         axis = self.active_axes[self.trace_axes[key]]
-        temperature_delta = key in ("sh", "sc", "approach", "metric:sh", "metric:sc", "metric:approach")
+        temperature_delta = key in self.difference_keys or key in (
+            "sh", "sc", "approach", "metric:sh", "metric:sc", "metric:approach")
         return convert_value(transform(value), unit, axis.unit, difference=temperature_delta)
 
     def primary_value_at(self, stamp):
