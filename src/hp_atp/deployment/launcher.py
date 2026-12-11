@@ -25,6 +25,13 @@ def health_check(directory):
             return False
 
 
+def ensure_user_compatibility(current):
+    user_root = installed_user_root()
+    if (user_root / "hardware-observed.json").exists():
+        raise ValueError("実機の安全状態を確認できません。")
+    check_user_schema(user_root, current)
+
+
 def run(root, args):
     installation = Installation(root)
     state = installation.state()
@@ -33,7 +40,7 @@ def run(root, args):
     while True:
         current = state["current"]
         if not installation.available(current):
-            check_user_schema(installed_user_root(), state["current"])
+            ensure_user_compatibility(state["current"])
             installation.rollback(state, health_check, automatic=True)
             state = installation.state()
             current = state["current"]
@@ -47,7 +54,7 @@ def run(root, args):
                                     env=env, check=False)
             startup_failed = result.returncode == 72 or (result.returncode and not args and not ready.is_file())
         if startup_failed and state["previous"]:
-            check_user_schema(installed_user_root(), state["current"])
+            ensure_user_compatibility(state["current"])
             installation.rollback(state, health_check, automatic=True)
             state = installation.state()
             env.pop("THERMOLAB_READY", None)
@@ -60,10 +67,7 @@ def run(root, args):
             request = read_json(installation.request)
             if request["token"] != token or request["current"] != version_id(current):
                 raise ValueError("Stale maintenance request")
-            user_root = installed_user_root()
-            if (user_root / "hardware-observed.json").exists():
-                raise ValueError("実機の安全状態を確認できません。")
-            check_user_schema(user_root, current)
+            ensure_user_compatibility(current)
             if request["action"] == "update":
                 installation.update(state, Path(request["package"]), health_check)
             elif request["action"] == "rollback":

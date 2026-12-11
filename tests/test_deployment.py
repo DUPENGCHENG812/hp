@@ -2,11 +2,14 @@ import hashlib
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from zipfile import ZipFile
 
+import duckdb
 import pytest
 
 from hp_atp.core.config_manager import write_json
@@ -16,7 +19,7 @@ from hp_atp.core.runtime_thread import RuntimeThread
 from hp_atp.core.state_machine import SystemState
 from hp_atp.deployment.install import Installation
 from hp_atp.deployment.package import check_package
-from hp_atp.deployment.user_files import backup_configuration, import_runtime
+from hp_atp.deployment.user_files import backup_configuration, check_user_schema, import_runtime
 
 BASE = {
     "software_version": "1.0.0", "git_commit": "a" * 40, "protocol": 1,
@@ -93,9 +96,15 @@ def test_stage_failure_retry_and_rollback(tmp_path, signer):
     directory = installation.version_path(BASE)
     write_json(directory / "build.json", BASE)
     (directory / "ThermLab.exe").write_bytes(b"old executable")
-    data = tmp_path / "runtime" / "catalog.sqlite3"
-    data.parent.mkdir()
-    data.write_bytes(b"existing experiment data")
+    data = tmp_path / "runtime" / "data" / "ThermoLab_Data"
+    data.mkdir(parents=True)
+    catalog = data / "catalog.sqlite"
+    with closing(sqlite3.connect(catalog)) as database:
+        database.executescript("PRAGMA user_version=1; CREATE TABLE fixture (id INTEGER); INSERT INTO fixture VALUES (42);")
+    parquet = data / "fixture.parquet"
+    with closing(duckdb.connect()) as database:
+        database.execute("COPY (SELECT 42 AS id) TO ? (FORMAT PARQUET)", [str(parquet)])
+    user_hashes = [hashlib.sha256(path.read_bytes()).hexdigest() for path in (catalog, parquet)]
     update = package(tmp_path, signer)
     before = installation.state()
     with pytest.raises(ValueError, match="health check"):
@@ -107,7 +116,10 @@ def test_stage_failure_retry_and_rollback(tmp_path, signer):
         installation.rollback({**installation.state(), "previous": {**BASE, "data_schema": 3}}, lambda _: True)
     installation.rollback(installation.state(), lambda _: True)
     assert installation.state()["current"] == BASE
-    assert data.read_bytes() == b"existing experiment data"
+    check_user_schema(tmp_path, BASE)
+    with pytest.raises(ValueError, match="catalog schema"):
+        check_user_schema(tmp_path, {**BASE, "data_schema": 2})
+    assert [hashlib.sha256(path.read_bytes()).hexdigest() for path in (catalog, parquet)] == user_hashes
 
 
 def idle_model():
@@ -176,3 +188,28 @@ def test_legacy_import_and_backup(tmp_path):
     assert {item.name: item.read_bytes() for item in backup.iterdir()} == {
         item.name: item.read_bytes() for item in source.iterdir()
     }
+
+
+
+def test_legacy_migration_preserves_original_and_backs_up(tmp_path, monkeypatch):
+    from hp_atp.core.config_manager import ConfigManager
+
+    source = tmp_path / "legacy"
+    source.mkdir()
+    path = source / "settings.json"
+    ConfigManager(path).restore_defaults()
+    legacy = json.loads(path.read_text(encoding="utf-8"))
+    write_json(path, {**legacy, "schema_version": 1, "theme": "old"})
+    destination = tmp_path / "installed" / "runtime"
+    with monkeypatch.context() as patch:
+        def fail_save(*_):
+            raise OSError("fixture migration failure")
+
+        patch.setattr(ConfigManager, "save", fail_save)
+        with pytest.raises(OSError, match="fixture migration"):
+            import_runtime(source, destination)
+        assert not destination.exists()
+    import_runtime(source, destination)
+    assert json.loads((destination / "settings.json").read_text(encoding="utf-8"))["schema_version"] == 2
+    assert json.loads(path.read_text(encoding="utf-8"))["schema_version"] == 1
+    assert list((destination.parent / "backups").glob("*/settings.json"))

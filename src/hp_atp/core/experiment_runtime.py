@@ -92,9 +92,7 @@ class ExperimentRuntime:
         if mode == self.mode.mode:
             return
         if mode == RunMode.HARDWARE:
-            if self.maintenance_marker is not None:
-                write_json(self.maintenance_marker, {"hardware_observed": True})
-            self.hardware_observed = True
+            self.observe_hardware()
         self.previous_mode = self.mode.mode
         self.mode.switch(mode, stop_recording=self.recorder_stop,
                          disconnect=self.disconnect, clear=self.clear)
@@ -304,7 +302,14 @@ class ExperimentRuntime:
             return False
         return self.properties.test_connection(config) if test else self.properties.configure(config)
 
+    def observe_hardware(self):
+        if self.maintenance_marker is not None:
+            write_json(self.maintenance_marker, {"hardware_observed": True})
+        self.hardware_observed = True
+
     def debug_logger(self, active):
+        if active:
+            self.observe_hardware()
         self.logger_paused = active
         self.logger.cancel()
 

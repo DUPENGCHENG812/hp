@@ -10,7 +10,7 @@ from pathlib import Path
 from hp_atp import APP_NAME
 from hp_atp.core.build_info import build_identity
 from hp_atp.core.paths import installed_user_root
-from hp_atp.core.config_manager import ConfigError, ConfigManager, backup_invalid_file
+from hp_atp.core.config_manager import ConfigError, ConfigManager, backup_invalid_file, write_json
 from hp_atp.core.log_manager import create_log_handler
 from hp_atp.core.state_machine import StateMachine
 from hp_atp.simulation.config import SimulationConfig
@@ -53,6 +53,8 @@ def main() -> int:
         return 0 if app.platformName() else 1
 
     if getattr(sys, "frozen", False) and os.name == "nt":
+        if not os.environ.get("THERMOLAB_SESSION"):
+            return 1
         # Resolve relative runtime paths against the user's release data directory.
         user_data = installed_user_root()
         user_data.mkdir(parents=True, exist_ok=True)
@@ -135,6 +137,9 @@ def main() -> int:
             app.installTranslator(translator)
         if args.logger_debug:
             import json
+
+            if os.environ.get("THERMOLAB_SESSION"):
+                write_json(installed_user_root() / "hardware-observed.json", {"hardware_observed": True})
 
             from hp_atp.communication.profiles import ConnectionProfileStore
             from hp_atp.gui import theme
