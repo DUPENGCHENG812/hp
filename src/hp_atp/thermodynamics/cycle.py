@@ -1,7 +1,7 @@
 """Cycle analysis for the generic simulated circuit."""
 
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 
 from hp_atp.models.measurement import DataSource, Measurement
 from hp_atp.thermodynamics.properties import Pair, Properties, PropertyBackend, PropertyError
@@ -47,6 +47,8 @@ class CycleResult:
     points: dict[str, StatePoint]
     metrics: dict[str, Metric]
     source: DataSource
+    inputs: dict[str, Measurement] = field(default_factory=dict, repr=False, compare=False)
+    computed_at: datetime | None = field(default=None, compare=False)
 
 
 def analyze(
@@ -136,7 +138,7 @@ def analyze(
     if not running:
         for key in ("efficiency", "heating", "cooling", "heating_cop", "cooling_cop", "balance"):
             put(key, None, "System is not running")
-        return CycleResult(stamp, points, metrics, source)
+        return CycleResult(stamp, points, metrics, source, dict(samples), datetime.now(UTC))
     actual_rise = None
     if compressor_in and compressor_out and high is not None and low is not None and high > low:
         actual_rise = compressor_out.enthalpy_j_kg - compressor_in.enthalpy_j_kg
@@ -147,7 +149,7 @@ def analyze(
     if mass is None or mass <= 0:
         for key in ("heating", "cooling", "heating_cop", "cooling_cop", "balance"):
             put(key, None, "Requires positive refrigerant mass flow")
-        return CycleResult(stamp, points, metrics, source)
+        return CycleResult(stamp, points, metrics, source, dict(samples), datetime.now(UTC))
     for label, entrance, exit_point in (("heating", compressor_out, cycle_out),
                                         ("cooling", evaporator_out, expanded)):
         if entrance and exit_point:
@@ -158,4 +160,4 @@ def analyze(
     hot, cold = metrics["heating"].value, metrics["cooling"].value
     if hot is not None and cold is not None and actual_rise is not None and actual_rise > 0:
         put("balance", hot - cold - mass * actual_rise)
-    return CycleResult(stamp, points, metrics, source)
+    return CycleResult(stamp, points, metrics, source, dict(samples), datetime.now(UTC))

@@ -10,6 +10,8 @@ from typing import Callable
 
 from hp_atp.acquisition.airflow import AIRFLOW_CHANNELS
 from hp_atp.core.simulation_session import SimulationSession
+from hp_atp.experiment.archive_capture import ArchiveCapture
+from hp_atp.storage.archive_writer import DEFAULT_PROJECT, Rotation, event
 from hp_atp.models.command import CommandUpdate
 from hp_atp.storage.experiment_files import ExperimentFiles
 from hp_atp.thermodynamics.cycle import CycleResult, METRICS
@@ -20,6 +22,11 @@ logger = logging.getLogger(__name__)
 class Recorder:
     def __init__(self, root: Path, clock: Callable[[], float] = monotonic,
                  utcnow: Callable[[], datetime] | None = None, *, diagnostics=None) -> None:
+        self.archive = None
+        self.archive_root = None
+        self.archive_finalizing = None
+        self.archive_project = DEFAULT_PROJECT
+        self.archive_rotation = Rotation()
         self.root = root
         self.diagnostics = diagnostics
         self.clock = clock
@@ -59,11 +66,12 @@ class Recorder:
         calculation_settings: dict[str, object] | None = None,
         monitor_channels: dict[str, str] | None = None,
         origin: str | None = None,
+        archive_configuration=None,
     ) -> Path:
         if origin == "TEST":
             raise ValueError("recording")
         self.poll_stop()
-        if self.files or self.finalizing:
+        if self.files or self.finalizing or self.archive_finalizing:
             raise ValueError("recording")
         if not metadata.get("name", "").strip():
             raise ValueError("name_required")
@@ -84,6 +92,14 @@ class Recorder:
         self.monitor_channels = dict(monitor_channels) if monitor_channels is not None else None
         self.mark = self.clock()
         self.window_start = self.utcnow()
+        if self.archive_root is not None:
+            self.archive = ArchiveCapture(
+                self.archive_root, self.archive_project, {**metadata, "configuration": archive_configuration or {},
+                                    "condition": {"name": metadata.get("conditions") or "初期条件",
+                                                  "charge_kg": metadata.get("charge_kg"), "notes": metadata.get("notes")}},
+                origin or ("HARDWARE" if monitor_channels is not None else "SIMULATION"),
+                self.window_start, rotation=self.archive_rotation,
+            )
         self.started_at = self.window_start
         self._started_tick = self.mark
         self._finished_duration = None
@@ -99,15 +115,21 @@ class Recorder:
     def pause(self, session: SimulationSession) -> None:
         if self.state == "recording":
             self.accumulated = self.elapsed
+            if self.archive:
+                self.archive.update_stability(None, self.utcnow())
             self.state = "paused"
+            self.archive_action("rows", [event("pause")])
             logger.info("Experiment paused")
         elif self.state == "paused":
             self.mark = self.clock()
             self.window_start = self.utcnow()
+            if self.archive:
+                self.archive.interval_floor = self.window_start
             self.last_command = session.history[-1][1] if session.history else None
             self.last_alarm = None
             self.sample_elapsed.clear()
             self.state = "recording"
+            self.archive_action("rows", [event("resume")])
             logger.info("Experiment resumed")
 
     def stop(self, *, background=False) -> None:
@@ -120,9 +142,25 @@ class Recorder:
             self.sample_elapsed.clear()
             logger.info("Experiment stopped %s", files.directory.name)
             self.finalizing = files.directory, files.finish()
+        if self.archive:
+            self.archive_finalizing = self.archive.finish(self.utcnow())
+            self.archive = None
         self.poll_stop(wait=not background)
 
+    def archive_action(self, action, data):
+        if self.archive:
+            self.archive.writer.submit(action, self.utcnow(), data)
+
+    def archive_capture(self, session, frame, monitor, control, now, **kwargs):
+        if self.archive:
+            self.archive.writer.check()
+            if self.state == "recording":
+                self.archive.capture(frame, monitor, control, now, session, **kwargs)
+
     def poll_stop(self, *, wait=False):
+        if self.archive_finalizing and (wait or self.archive_finalizing.done()):
+            future, self.archive_finalizing = self.archive_finalizing, None
+            future.result()
         if self.finalizing:
             directory, future = self.finalizing
             if wait or future.done():

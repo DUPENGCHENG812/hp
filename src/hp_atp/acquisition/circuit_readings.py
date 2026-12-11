@@ -25,6 +25,13 @@ UNITS = {
 }
 
 
+def converted_value(binding, raw, unit, expected):
+    if binding.input_unit:
+        return raw * binding.scale + binding.offset if binding.input_unit == unit else None
+    conversion = UNITS.get(unit)
+    return raw * conversion[1] + conversion[2] if conversion and conversion[0] == expected else None
+
+
 class CircuitReadings:
     def __init__(self, channels) -> None:
         self.channels = channels
@@ -156,11 +163,7 @@ class CircuitReadings:
             raw, unit, stamp, _ = reading
             if not expected:
                 continue
-            if binding.input_unit:
-                value = raw * binding.scale + binding.offset if binding.input_unit == unit else None
-            else:
-                conversion = UNITS.get(unit)
-                value = raw * conversion[1] + conversion[2] if conversion and conversion[0] == expected else None
+            value = converted_value(binding, raw, unit, expected)
             valid = value is not None and isfinite(value)
             device_time = self.device_timestamps.get((binding.source, binding.board_id, binding.input_channel))
             frame[node.id] = Measurement(node.id, device_time or stamp, value if valid else None, expected,

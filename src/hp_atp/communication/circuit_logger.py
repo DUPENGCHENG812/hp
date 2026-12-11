@@ -1,5 +1,8 @@
 """Configure background LR8450 acquisition from registry bindings."""
 
+from queue import Empty, Full, Queue
+from threading import Event
+
 from hp_atp.communication.devices import DeviceManager, DeviceSnapshot, LinkState
 from hp_atp.communication.logger_acquisition import Channel, LoggerAcquisition
 from hp_atp.core.config_manager import ConfigError
@@ -12,10 +15,13 @@ class CircuitLogger:
         self.manager = manager if manager is not None else DeviceManager()
         self.stale_after = stale_after
         self.profile = None
+        self.profiles = None
         self.worker = None
         self.targets = ()
         self.revision = -1
         self.latest = {}
+        self.recording_samples = None
+        self.recording_overflow = Event()
 
     def configure(self, diagram):
         self.cancel()
@@ -39,12 +45,12 @@ class CircuitLogger:
                                         min(lifetime, previous.expires_in), critical or previous.critical))
         self.targets = tuple(target for address, target in targets.items() if address not in invalid)
         try:
-            profiles = self.store.load()
+            profiles = self.profiles = self.store.load()
             self.profile = profiles.logger
             if hasattr(profiles, "boards"):
                 self.manager.configure_passive(profiles)
         except ConfigError:
-            self.profile = None
+            self.profile = self.profiles = None
         configured = self.profile and self.profile.host and self.profile.port and self.profile.transport == "tcp"
         self.manager.publish("logger", DeviceSnapshot(LinkState.DISCONNECTED if configured else LinkState.UNCONFIGURED, 0))
 
@@ -53,7 +59,8 @@ class CircuitLogger:
         if (self.worker is None and profile and profile.protocol == "hioki" and profile.transport == "tcp"
                 and profile.host and profile.port and self.targets):
             self.revision = -1
-            self.worker = LoggerAcquisition(profile, self.targets, lambda data: self.manager.publish("logger", data))
+            self.worker = LoggerAcquisition(profile, self.targets, lambda data: self.manager.publish("logger", data),
+                                            received=self.buffer_sample)
             self.worker.start()
 
     def cancel(self):
@@ -80,3 +87,33 @@ class CircuitLogger:
                 self.readings.set_device_value("logger", "", address, sample.value, sample.unit,
                                                sample.received_at, sample.expires_in,
                                                measured_at=sample.measured_at)
+
+
+    def begin_recording(self):
+        self.recording_overflow.clear()
+        self.recording_samples = Queue(maxsize=4096)
+
+    def end_recording(self):
+        self.recording_samples = None
+
+    def buffer_sample(self, address, sample):
+        queue = self.recording_samples
+        if queue is not None:
+            try:
+                queue.put_nowait((address, sample))
+            except Full:
+                self.recording_overflow.set()
+
+    def drain_samples(self):
+        queue = self.recording_samples
+        if queue is None:
+            return ()
+        result = []
+        for _ in range(queue.qsize()):
+            try:
+                result.append(queue.get_nowait())
+            except Empty:
+                break
+        if self.recording_overflow.is_set():
+            raise OSError("Logger archive input queue overflowed")
+        return result

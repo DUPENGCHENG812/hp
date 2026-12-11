@@ -45,8 +45,9 @@ class Schedule:
 
 
 class LoggerAcquisition:
-    def __init__(self, profile, channels, publish):
+    def __init__(self, profile, channels, publish, received=None):
         self.profile, self.channels, self.publish = profile, channels, publish
+        self.received = received
         self.stop = Event()
         self.thread = Thread(target=self.run, name="lr8450-acquisition", daemon=True)
         self.values = {}
@@ -137,6 +138,8 @@ class LoggerAcquisition:
                             self.last_received[target.address] = tick
                             self.values[target.address] = DeviceSample(value, unit, stamp, target.expires_in)
                             self.emit(LinkState.RECEIVING)
+                        if self.received:
+                            self.received(target.address, self.values[target.address])
                         self.sweep.add(target.address)
                         if len(self.sweep) == len(self.channels):
                             self.sweep_ms = (monotonic() - self.sweep_started) * 1000

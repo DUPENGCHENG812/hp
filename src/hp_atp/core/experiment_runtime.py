@@ -1,5 +1,6 @@
 """Own the experiment pipeline without access to desktop widgets."""
 
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 import logging
 from math import isfinite
@@ -13,7 +14,7 @@ from hp_atp.communication.devices import DeviceSnapshot, LinkState
 from hp_atp.core.automatic_control import AutomaticControl, Feedback
 from hp_atp.core.control_inputs import control_values
 from hp_atp.core.control_runtime import advance_controller
-from hp_atp.core.protection import REQUIRED_UNITS, circuit_protection, execute_protection_stop
+from hp_atp.core.protection import REQUIRED_UNITS, effective_limits, circuit_protection, execute_protection_stop
 from hp_atp.core.protection_test import ProtectionTest
 from hp_atp.core.run_mode import RunMode, RunModeManager
 from hp_atp.core.state_machine import SystemState
@@ -58,8 +59,13 @@ class ExperimentRuntime:
         self.epoch = 0
         self.last_protection_tick = self.last_control_tick = None
         self.stale_points = set()
+        self.recording_build = {}
+        self.recording_circuit = None
+        self.recording_apparatus = {}
+        self.recorded_configuration = None
 
     def configure(self, diagram, catalog, *, reset_logger=True):
+        self.drain_archive_logger()
         self.diagram, self.catalog = diagram, catalog
         self.presenter.set_diagram(diagram)
         if reset_logger:
@@ -67,6 +73,7 @@ class ExperimentRuntime:
         self.monitor_alarms = {}
         self.stability.reset()
         self.result_cutoff = datetime.now(UTC)
+        self.archive_config_update()
 
     def set_options(self, want_diagram, airflow, control_mode, stability):
         self.want_diagram = want_diagram
@@ -74,13 +81,14 @@ class ExperimentRuntime:
         self.control_mode = control_mode
         if stability != self.stability.settings:
             self.stability = StabilityMonitor(stability)
+        self.archive_config_update()
 
     def switch(self, mode):
         mode = RunMode(mode)
         if mode == self.mode.mode:
             return
         self.previous_mode = self.mode.mode
-        self.mode.switch(mode, stop_recording=lambda: self.recorder.stop(background=True),
+        self.mode.switch(mode, stop_recording=self.recorder_stop,
                          disconnect=self.disconnect, clear=self.clear)
         self.session.safety.mode = mode
         self.session.safety.monitor_stop = False
@@ -138,6 +146,7 @@ class ExperimentRuntime:
                                       self.session.client.clock())
                         for key, cfg in settings.loops.items()
                     }
+        self.archive_config_update()
 
     def control_action(self, key, mode=None):
         session = self.session
@@ -199,12 +208,85 @@ class ExperimentRuntime:
         if self.mode.mode == RunMode.TEST or kwargs.get("origin") != self.mode.mode.value.upper():
             raise ValueError("recording")
         self.recording_error = ""
-        return self.recorder.start(metadata, self.session, **kwargs)
+        self.recorded_configuration = self.archive_configuration() if self.recorder.archive_root else None
+        path = self.recorder.start(metadata, self.session, archive_configuration=self.recorded_configuration, **kwargs)
+        if self.recorder.archive and self.mode.mode == RunMode.HARDWARE:
+            self.logger.begin_recording()
+        return path
+
+    def archive_configuration(self):
+        return {
+            **self.recording_build,
+            "circuit": self.recording_circuit,
+            "apparatus": dict(self.recording_apparatus),
+            "refprop_version": self.properties.version,
+            "registry": {"items": [asdict(node) for node in self.diagram.layout.nodes],
+                         "analysis": asdict(self.diagram.analysis),
+                         "control_inputs": dict(self.diagram.control_inputs)} if self.diagram else None,
+            "connections": asdict(self.logger.profiles) if self.logger.profiles else None,
+            "analysis": asdict(self.properties.config),
+            "airflow_formulas": dict(self.airflow),
+            "automatic_control": asdict(self.session.safety.settings) if self.session.safety.settings else None,
+            "control_mode": self.control_mode,
+            "effective_protection": {"hard_bounds": effective_limits(self.session.config),
+                                     "settings": self.session.safety.thresholds},
+            "sampling_ms": self.session.config.sample_ms,
+            "simulation_settings": asdict(self.session.config),
+            "stability": asdict(self.stability.settings),
+        }
+
+    def archive_options(self, project_id, rotation):
+        if self.recorder.files or self.recorder.archive_finalizing:
+            raise ValueError("記録の終了後に保管設定を切り替えてください。")
+        self.recorder.archive_project = project_id
+        self.recorder.archive_rotation = rotation
+
+    def archive_apparatus(self, values):
+        self.recording_apparatus = dict(values)
+        self.archive_config_update()
+
+    def archive_diagram(self, diagram):
+        self.recording_circuit = diagram
+        self.archive_config_update()
+
+    def archive_condition(self, condition):
+        if not self.recorder.archive:
+            raise ValueError("記録中に運転条件を変更できます。")
+        self.drain_archive_logger()
+        self.recorder.archive_action("condition", condition)
+
+    def archive_config_update(self):
+        if self.recorder.archive:
+            configured = self.archive_configuration()
+            if self.recorded_configuration != configured:
+                try:
+                    self.recorder.archive_action("config", configured)
+                    self.recorded_configuration = configured
+                except OSError as exc:
+                    self.record_error(exc)
+
+    def drain_archive_logger(self):
+        if self.recorder.archive and self.mode.mode == RunMode.HARDWARE:
+            try:
+                samples = self.logger.drain_samples()
+                if samples and self.diagram:
+                    self.recorder.archive.logger_samples(samples, self.diagram.layout.nodes, datetime.now(UTC))
+            except OSError as exc:
+                self.record_error(exc)
 
     def recorder_pause(self):
+        self.drain_archive_logger()
         self.recorder.pause(self.session)
+        if self.recorder.archive and self.mode.mode == RunMode.HARDWARE:
+            if self.recorder.state == "recording":
+                self.logger.begin_recording()
+            else:
+                self.logger.end_recording()
 
     def recorder_stop(self):
+        self.drain_archive_logger()
+        if self.recorder.archive and self.mode.mode == RunMode.HARDWARE:
+            self.logger.end_recording()
         self.recorder.stop(background=True)
 
     def property_configure(self, config, *, test=False):
@@ -377,6 +459,10 @@ class ExperimentRuntime:
         if test:
             test.sample(model.roles, model.frame, now)
             self.update_control(model.roles, model.cycle, now)
+            try:
+                self.recorder.poll_stop()
+            except OSError as exc:
+                self.record_error(exc)
         else:
             if mode == RunMode.SIMULATION:
                 session.safety.mapped_inputs = model.roles
@@ -393,6 +479,17 @@ class ExperimentRuntime:
             try:
                 self.recorder.capture_frame(session, model.frame, self.monitor, self.control_status, now,
                                             stability=stability if self.stability.settings.key else None, cycle=model.cycle)
+                self.drain_archive_logger()
+                if self.recorder.archive:
+                    self.recorder.archive_capture(
+                        session, model.frame, self.monitor, self.control_status, now,
+                        bindings={node.id: node.sensor for node in self.diagram.layout.nodes
+                                  if node.sensor} if self.diagram else {},
+                        raw_samples=self.readings.device_samples,
+                        stability=(stability, asdict(self.stability.settings)) if self.stability.settings.key else None,
+                        cycle=model.cycle, analysis=self.diagram.analysis if self.diagram else None,
+                        alarms=(self.circuit_alarms, tuple(self.monitor_alarms)),
+                    )
             except OSError as exc:
                 self.record_error(exc)
         self.sequence += 1
@@ -401,6 +498,8 @@ class ExperimentRuntime:
     def record_error(self, error):
         self.recording_error = str(error)
         log.error("Recording stopped: %s", error)
+        if self.recorder.archive and self.mode.mode == RunMode.HARDWARE:
+            self.logger.end_recording()
         try:
             self.recorder.stop(background=True)
         except OSError:
@@ -414,6 +513,7 @@ class ExperimentRuntime:
     def close(self):
         self.disconnect()
         self.logger.cancel()
+        self.drain_archive_logger()
         try:
             self.recorder.stop()
         except OSError as exc:
@@ -441,7 +541,10 @@ class ExperimentRuntime:
             "record": frozen({"state": r.state, "started_at": r.started_at, "duration_since_start": r.duration_since_start,
                               "monitor_channels": frozen(r.monitor_channels) if r.monitor_channels is not None else None,
                               "path": record_path, "queue": r.files.queue_length if r.files else 0,
-                              "finalizing": bool(r.finalizing), "error": self.recording_error}),
+                              "finalizing": bool(r.finalizing or r.archive_finalizing), "error": self.recording_error,
+                              "archive_queue": r.archive.writer.queue.qsize() if r.archive else 0,
+                              "archive_peak": r.archive.writer.peak if r.archive else 0,
+                              "archive_run": r.archive.writer.run_id if r.archive else None}),
             "properties": frozen({"config": prop.config, "status": prop.status, "version": prop.version,
                                   "diagram": prop.diagram, "result": prop.result, "diagram_error": prop.diagram_error,
                                   "test_status": prop.test_status, "settings_pending": prop.settings_pending,
