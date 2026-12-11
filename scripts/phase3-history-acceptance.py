@@ -119,6 +119,13 @@ def run(args):
             page.tabs.setCurrentIndex(1)
             page.history_plot()
             wait(app, lambda: not page.work, 60)
+            if page.history_trend is None or not getattr(page.history_trend, "curves", None):
+                print("history message:", page.message.text())
+                if page.history_trend is not None:
+                    print("variables", list(page.history_trend.variables)[:3])
+                    print("buffer", list(page.history_trend.buffer.series)[:3])
+                    print("selected", list(page.history_trend.selected())[:3])
+                    print("axes", list(page.history_trend.active_axes)[:5])
             assert isinstance(page.history_trend, TrendPage), "history trend did not reuse TrendPage"
             assert page.history_trend.curves, "history trend has no curves"
             channels = {key.rsplit(":", 2)[-1] for key in page.history_trend.curves}
@@ -135,6 +142,8 @@ def run(args):
             events = page.history_trend.events.events()
             labels = {event.label for event in events}
             assert {"start", "stop", "manual"}.issubset(labels), labels
+            manual = next(event for event in events if event.label == "manual")
+            assert manual.detail == "手動マーク検証", manual.detail
             assert sum(event.category == "stability" for event in events) >= 2
             page.history_trend.draw()
             pump(app, 0.5)

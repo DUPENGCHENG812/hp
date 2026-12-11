@@ -203,6 +203,7 @@ class MainWindow(QMainWindow):
         self.secondary_trend.buffer = self.trend.buffer
         self.secondary_trend.events = self.trend.events
         self.trend.user_marked.connect(self.persist_user_mark)
+        self.secondary_trend.user_marked.connect(self.persist_user_mark)
         self.trend.link(self.secondary_trend)
         self._event_state = {}
         self.experiment = ExperimentPage(

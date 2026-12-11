@@ -191,18 +191,57 @@ EVENT_CATEGORY = {"start": "run", "stop": "run", "pause": "run", "resume": "run"
                   "condition_change": "control", "configuration_change": "control"}
 
 
-def history_display(channel, unit):
-    """Map archived SI values to the operator units used by the live monitor."""
+UNIT_CONVERSION = {("Pa", "MPa(a)"): (1e-6, 0.0), ("K", "°C"): (1.0, -273.15),
+                   ("K", "K"): (1.0, 0.0), ("m³/s", "m³/h"): (3600.0, 0.0)}
+
+
+def history_display(channel, unit, meta=None):
+    """Map archived SI values to the display units recorded in the experiment configuration."""
     name = channel.rsplit(":", 1)[-1].strip().lower()
-    if unit == "Pa" and name in PRESSURE_ROLES:
-        return "MPa(a)", lambda value: value / 1e6, False
-    if unit == "K" and name in DELTA_ROLES:
-        return "K", lambda value: value, True
-    if unit == "K":
-        return "°C", lambda value: value - 273.15, False
-    if unit == "m³/s":
-        return "m³/h", lambda value: value * 3600, False
-    return unit or "", lambda value: value, False
+    display = (meta or {}).get("unit") or ""
+    delta = bool((meta or {}).get("delta"))
+    if not display:
+        if unit == "Pa" and name in PRESSURE_ROLES:
+            display = "MPa(a)"
+        elif unit == "K" and name in DELTA_ROLES:
+            display, delta = "K", True
+        elif unit == "K":
+            display = "°C"
+        elif unit == "m³/s":
+            display = "m³/h"
+        else:
+            display = unit or ""
+    scale, offset = UNIT_CONVERSION.get((unit, display), (1.0, 0.0))
+    if unit == "K" and display == "K":
+        delta = True
+    return display, lambda value: value * scale + offset, delta
+
+
+def history_label(channel, meta=None):
+    return (meta or {}).get("name") or channel.rsplit(":", 1)[-1]
+
+
+def history_metadata(archive, run_ids):
+    """Read measurement names and units from the archived experiment configurations."""
+    metadata = {}
+    for run_id in run_ids:
+        for config in archive.list("configs", run_id=run_id):
+            if not isinstance(config, dict):
+                continue
+            registry = config.get("registry") or {}
+            for item in registry.get("items", ()):
+                metadata[(run_id, item.get("id"))] = {
+                    "name": item.get("name"),
+                    "unit": item.get("display_unit") or item.get("unit"),
+                    "kind": item.get("kind"),
+                    "delta": item.get("kind") in ("sh", "sc", "approach", "temperature_difference"),
+                }
+            for formula in (registry.get("analysis") or {}).get("formulas", ()):
+                metadata[(run_id, formula.get("key"))] = {
+                    "name": formula.get("name"), "unit": formula.get("unit"),
+                    "kind": "formula", "delta": formula.get("unit") == "K",
+                }
+    return metadata
 
 
 def history_series(rows):
@@ -694,14 +733,17 @@ class ArchivePage(QWidget):
                 rows = trend_query(db, archive, selection, bucket).fetchall()
                 event_selection = replace(selection, kinds=("events",), measurements=())
                 events = raw_query(db, archive, event_selection,
-                                   ("run_id", "measurement_id", "observed_at", "reason")).fetchall()
-            intervals = [item for item in archive.list("intervals")
-                         if item["run_id"] in selection.run_ids
+                                   ("run_id", "measurement_id", "observed_at", "payload", "reason")).fetchall()
+            all_intervals = [item for run in selection.run_ids
+                             for item in archive.list("intervals", run_id=run)]
+            superseded = {item["revises"] for item in all_intervals if item.get("revises")}
+            intervals = [item for item in all_intervals
+                         if item["id"] not in superseded
                          and item["start"] < selection.end and item["end"] > selection.start]
-            return rows, events, intervals
+            return rows, events, intervals, history_metadata(archive, selection.run_ids)
 
         def render(result):
-            rows, events, intervals = result
+            rows, events, intervals, metadata = result
             groups = history_series(rows)
             while self.history_layout.count():
                 item = self.history_layout.takeAt(0)
@@ -714,13 +756,16 @@ class ArchivePage(QWidget):
                 return
             variables, difference_keys, keys = {}, set(), {}
             for index, (run, channel, unit) in enumerate(groups):
-                display_unit, transform, delta = history_display(channel, unit)
+                meta = metadata.get((run, channel))
+                display_unit, transform, delta = history_display(channel, unit, meta)
                 key = f"{index}:{run}:{channel}"
-                variables[key] = (f"{channel} [{display_unit}] · {run[:8]}", display_unit, transform)
+                variables[key] = (f"{history_label(channel, meta)} [{display_unit}] · {run[:8]}",
+                                  display_unit, transform)
                 keys[(run, channel, unit)] = key
                 if delta:
                     difference_keys.add(key)
-            trend = TrendPage(self.tr, variables, capacity=len(rows) + 2, initial=tuple(variables),
+            capacity = max((len(points) for points in groups.values()), default=1) + 2
+            trend = TrendPage(self.tr, variables, capacity=capacity, initial=tuple(variables),
                               difference_keys=difference_keys)
             trend.span.setCurrentIndex(max(0, trend.span.findData(0)))
             for group, points in groups.items():
@@ -737,9 +782,17 @@ class ArchivePage(QWidget):
                     previous = stamp
             self.history_trend = trend
             self.history_layout.addWidget(trend)
-            for run, name, stamp, reason in events:
+            for run, name, stamp, payload, reason in events:
+                detail = reason or ""
+                if payload:
+                    try:
+                        body = json.loads(payload)
+                        detail = (body.get("note") or body.get("reason") or payload
+                                  if isinstance(body, dict) else str(payload))
+                    except (TypeError, ValueError):
+                        detail = str(payload)
                 trend.events.add(datetime.fromisoformat(portable(stamp)).timestamp(),
-                                 EVENT_CATEGORY.get(name, "control"), name, reason or "")
+                                 EVENT_CATEGORY.get(name, "control"), name, detail)
             for interval in intervals:
                 start = datetime.fromisoformat(portable(interval["start"])).timestamp()
                 end = datetime.fromisoformat(portable(interval["end"])).timestamp()

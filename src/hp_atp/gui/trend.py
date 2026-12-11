@@ -801,8 +801,11 @@ class TrendPage(QWidget):
                 scale, offset = 1, 0
             definitions[key] = (item.name, item.display_unit or item.unit,
                                 lambda value, s=scale, o=offset: (value - o) / s)
+            if item.kind in ("sh", "sc", "approach", "temperature_difference"):
+                self.difference_keys.add(key)
         if analysis is not None:
             definitions.update((f"formula:{item.key}", (item.name, item.unit, float)) for item in analysis.formulas)
+            self.difference_keys.update(f"formula:{item.key}" for item in analysis.formulas if item.unit == "K")
             definitions.update((f"enthalpy:{item.key}", (item.name, "J/kg", float)) for item in analysis.points)
         for row in reversed(range(self.list.count())):
             key = self.list.item(row).data(Qt.ItemDataRole.UserRole)

@@ -80,3 +80,4 @@
 - **历史准确性**：历史趋势保留 NaN 与无效行断点，按每通道中位采样间隔插入缺测断点；查询无数据时清空旧趋势并回到检索页。归档 SI 值按物理量转换：高压/低压 Pa→MPa(a)，绝对温度 K→°C，SH/SC/Approach 保持 K 温差；时间轴按跨度选择秒/分钟/日期格式并去重刻度。`phase3-history-acceptance.py` 现验证曲线数量、通道、单位、数值范围及无效断点。
 - **历史事件与手动标记**：历史趋势读取归档 `events` 行与 `intervals` 定常区间，绘制运行启停、手动标记、条件/配置变更及定常起止标记；手动标记通过 `Recorder.add_mark` 写入现有 rows 队列的 events 行，自动带 Run/Condition/ConfigVersion，不新建存储。
 - **验收脚本**：`phase3-history-acceptance.py` 现在同时断言 start/stop/manual 事件与至少两个定常区间标记进入历史趋势。
+- **源码审查修复**：自定义温差公式按物理属性（`difference_keys`/公式单位 K）转换；历史事件详情读取 payload 中的备注与原因；主/副趋势共用同一持久化入口；定常区间排除被修订版本并支持多 Run；历史曲线容量按单条曲线最大点数分配；名称与单位优先读取归档实验配置。

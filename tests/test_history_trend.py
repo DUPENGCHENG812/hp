@@ -2,7 +2,9 @@
 
 from math import isnan
 
-from hp_atp.gui.archive_page import history_display, history_series
+import pytest
+
+from hp_atp.gui.archive_page import history_display, history_metadata, history_series
 
 
 def test_history_display_separates_absolute_temperature_from_difference():
@@ -13,6 +15,37 @@ def test_history_display_separates_absolute_temperature_from_difference():
     assert history_display("sh", "K")[2] is True
     assert history_display("approach", "K")[0] == "K"
     assert history_display("sc", "K")[0] == "K"
+
+
+def test_history_display_prefers_archived_configuration_metadata():
+    unit, transform, delta = history_display(
+        "formula:superheat", "K", {"name": "過熱度", "unit": "K", "kind": "formula", "delta": True})
+    assert unit == "K" and delta is True and transform(5) == 5
+    unit, transform, delta = history_display(
+        "sa_temperature", "K", {"name": "SA 温度", "unit": "°C", "kind": "temperature", "delta": False})
+    assert unit == "°C" and delta is False
+    assert transform(300.0) == pytest.approx(26.85)
+    unit, transform, delta = history_display(
+        "high", "Pa", {"name": "高圧", "unit": "MPa(a)", "kind": "pressure", "delta": False})
+    assert unit == "MPa(a)" and transform(2e6) == 2.0
+
+
+def test_history_metadata_reads_configs_and_ignores_legacy_shapes():
+    class StubArchive:
+        def list(self, table, *, run_id=None):
+            assert table == "configs" and run_id == "run-1"
+            return [
+                {"registry": {
+                    "items": [{"id": "high", "name": "高圧", "unit": "Pa", "display_unit": "MPa(a)",
+                               "kind": "pressure"}],
+                    "analysis": {"formulas": [{"key": "superheat", "name": "過熱度", "unit": "K"}]},
+                }},
+                ["legacy"],
+            ]
+
+    metadata = history_metadata(StubArchive(), ["run-1"])
+    assert metadata[("run-1", "high")]["unit"] == "MPa(a)"
+    assert metadata[("run-1", "superheat")]["delta"] is True
 
 
 def test_history_series_keeps_invalid_rows_as_nan():
