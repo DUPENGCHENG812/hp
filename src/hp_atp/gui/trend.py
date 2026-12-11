@@ -1,4 +1,4 @@
-﻿from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
 from csv import Error as CSVError
 from dataclasses import asdict
 from datetime import datetime
@@ -578,7 +578,9 @@ class TrendPage(QWidget):
             if not isfinite(display) or spec.logarithmic and display <= 0:
                 continue
             line = pg.InfiniteLine(pos=log10(display) if spec.logarithmic else display, angle=0, movable=False,
-                                   pen=pg.mkPen(color, style=Qt.PenStyle.DashLine))
+                                   pen=pg.mkPen(color, style=Qt.PenStyle.DashLine),
+                                   label=f"{caption} {display:.4g} {spec.unit}".strip(),
+                                   labelOpts={"position": 0.75, "color": color, "movable": False})
             line.setToolTip(caption)
             view = self.plots[axis]
             view.addItem(line, ignoreBounds=not self.include_references)

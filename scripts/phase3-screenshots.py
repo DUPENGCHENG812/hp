@@ -134,6 +134,31 @@ def run(args):
             pump(app, 0.5)
             capture(window, args.output, "manual", meta=meta, args=args)
             window.nav.setCurrentRow(window.pages["home"])
+            try:
+                from hp_atp.core.control_settings import ControlSettings
+                from hp_atp.gui.automatic_settings import default_document
+                window.engine.invoke("control_action", "stop", "manual")
+                wait(app, lambda: window.engine.snapshot["session"]["state"].name == "IDLE", 8)
+                document = default_document(window.session.config.actuators)
+                settings = ControlSettings.from_document(document, window.session.config.actuators)
+                window.engine.invoke("configure_controls", settings)
+                window.auto_settings = settings
+                window.control_modes.setCurrentIndex(1)
+                window.home.control_modes.setCurrentIndex(1)
+                pump(app, 0.5)
+                window.engine.invoke("control_action", "start", "automatic")
+                pump(app, 6)
+                window.refresh()
+                if window.engine.snapshot["session"]["state"].name == "RUNNING":
+                    capture(window, args.output, "auto", meta=meta, args=args)
+                window.engine.invoke("control_action", "stop", "automatic")
+                pump(app, 1)
+                window.control_modes.setCurrentIndex(0)
+                window.home.control_modes.setCurrentIndex(0)
+                window.engine.invoke("control_action", "start", "manual")
+                pump(app, 1)
+            except Exception:
+                pass
             window.home.monitor_tabs.setCurrentIndex(0)
             pump(app, 0.3)
             capture(window, args.output, "control", meta=meta, args=args)

@@ -1673,8 +1673,9 @@ class MainWindow(QMainWindow):
                 if actual is None and measured is not None:
                     actual = measured.value
                 display = (lambda value: f"{value + offset:.1f}" if isinstance(value, (int, float)) else "—")
-                grid.set(label, f"{display(target)} / {display(actual)} / {display(error)}")
-                grid.set_label_unit(label, unit)
+                error_text = f"{error:.1f}" if isinstance(error, (int, float)) else "—"
+                grid.set(label, f"{display(target)} / {display(actual)} / {error_text}")
+                grid.set_label_unit(label, unit if unit == "K" else f"{unit}/K")
             grid.set("ff", "—")
             outputs = [summary.get(f"auto_{key}_final") for key in ("compressor", "eev")]
             grid.set("output", " / ".join(f"{value:g}" if isinstance(value, (int, float)) else "—" for value in outputs))
