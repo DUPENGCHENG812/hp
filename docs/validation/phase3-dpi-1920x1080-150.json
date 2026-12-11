@@ -1,0 +1,43 @@
+{
+  "width": 1920,
+  "height": 1080,
+  "dpi": 150,
+  "window": [
+    1920,
+    1080
+  ],
+  "device_pixel_ratio": 1.5,
+  "checks": {
+    "simulation_button": {
+      "visible": true,
+      "text_fits": true,
+      "width": 109
+    },
+    "mode_selector": {
+      "visible": true,
+      "text_fits": true,
+      "width": 111
+    },
+    "estop_button": {
+      "visible": true,
+      "text_fits": true,
+      "width": 72
+    },
+    "test_button": {
+      "visible": true,
+      "text_fits": true,
+      "width": 86
+    },
+    "measurement_summary": {
+      "visible": true,
+      "text_fits": true,
+      "width": 369
+    },
+    "trend": {
+      "visible": true,
+      "text_fits": true,
+      "width": 1112
+    }
+  },
+  "failures": []
+}

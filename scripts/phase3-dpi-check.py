@@ -20,6 +20,7 @@ from hp_atp.simulation.config import SimulationConfig
 def run(args):
     app = QApplication([])
     cwd = Path.cwd()
+    output = (cwd / args.output).resolve() if not args.output.is_absolute() else args.output
     with TemporaryDirectory(prefix="thermolab-dpi-") as folder:
         root = Path(folder)
         os.chdir(root)
@@ -60,7 +61,6 @@ def run(args):
                       "window": [window.width(), window.height()],
                       "device_pixel_ratio": window.devicePixelRatioF(),
                       "checks": checks, "failures": failures}
-            output = Path(args.output)
             output.parent.mkdir(parents=True, exist_ok=True)
             output.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
             print(json.dumps(report, ensure_ascii=False))
