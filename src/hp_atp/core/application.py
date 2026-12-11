@@ -50,6 +50,7 @@ def main() -> int:
     parser.add_argument("--config", type=Path, default=Path("runtime/settings.json"))
     parser.add_argument("--check", action="store_true", help="Run the headless startup check")
     parser.add_argument("--smoke-test", action="store_true", help="Open the dashboard briefly and verify GUI startup")
+    parser.add_argument("--archive-smoke-test", action="store_true", help="Verify an isolated offline archive")
     parser.add_argument("--logger-debug", action="store_true", help="Open only the LR8450 debugger")
     parser.add_argument("--reset-config", action="store_true", help="Restore default settings and exit")
     parser.add_argument("--simulation-config", type=Path, default=Path("runtime/simulation.json"))
@@ -78,6 +79,11 @@ def main() -> int:
     logger.addHandler(handler)
     try:
         logger.info("HP-ATP v0.1 startup")
+        if args.archive_smoke_test:
+            from hp_atp.storage.archive_smoke import check_archive
+            check_archive()
+            logger.info("Offline archive smoke check passed")
+            return 0
         config = None if args.logger_debug and not args.check else SimulationConfig.load(args.simulation_config)
         if args.check:
             print(f"HP-ATP v0.1 | {settings.mode} | {StateMachine().state}")

@@ -1,6 +1,7 @@
 """Build the self-contained dependency archive on Windows with Python 3.12 x64."""
 
 import argparse
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -38,6 +39,16 @@ def source_files():
                 yield path
 
 
+def revision_file():
+    try:
+        commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True,
+                                text=True, check=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        bundled = ROOT / "src/hp_atp/defaults/build-revision.json"
+        return bundled.read_text(encoding="utf-8") if bundled.exists() else None
+    return json.dumps({"commit": commit})
+
+
 def prepare(output):
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix="thermolab-offline-", dir=output.parent) as work:
@@ -59,8 +70,12 @@ def prepare(output):
             raise OSError(f"Windows dependency lock drift: {sorted(pinned ^ actual)}")
         archive = staging / output.name
         with ZipFile(archive, "w", compression=ZIP_DEFLATED) as package:
+            revision = revision_file()
             for path in source_files():
-                package.write(path, path.relative_to(ROOT))
+                if path.name != "build-revision.json":
+                    package.write(path, path.relative_to(ROOT))
+            if revision:
+                package.writestr("src/hp_atp/defaults/build-revision.json", revision)
             for path in sorted(wheelhouse.glob("*.whl")):
                 package.write(path, Path("wheels") / path.name, compress_type=ZIP_STORED)
         archive.replace(output)

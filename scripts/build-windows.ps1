@@ -27,7 +27,18 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Tests failed.' }
     $version = & $python -c "import importlib.metadata as m; print(m.version('hp-atp'))"
     if ($LASTEXITCODE -ne 0 -or !$version) { throw 'Unable to read project version.' }
-    & $python -m PyInstaller --noconfirm --clean --onedir --windowed --name ThermLab --paths src --collect-data hp_atp --collect-submodules ctREFPROP main.py
+    $stamp = '.build-windows\build-revision.json'
+    $bundledStamp = 'src\hp_atp\defaults\build-revision.json'
+    if (Test-Path $bundledStamp -PathType Leaf) {
+        Copy-Item -LiteralPath $bundledStamp -Destination $stamp
+    } else {
+        $commit = $env:GITHUB_SHA
+        if (!$commit -and (Get-Command git -ErrorAction SilentlyContinue) -and (Test-Path .git)) {
+            $commit = git rev-parse HEAD
+        }
+        @{ commit = $commit } | ConvertTo-Json -Compress | Set-Content -Path $stamp -Encoding ascii
+    }
+    & $python -m PyInstaller --noconfirm --clean --onedir --windowed --name ThermLab --paths src --collect-data hp_atp --collect-submodules ctREFPROP --add-data "${stamp}:hp_atp/defaults" main.py
     if ($LASTEXITCODE -ne 0) { throw 'PyInstaller failed.' }
     & $InnoCompiler "/DAppVersion=$version" packaging\ThermLab.iss
     if ($LASTEXITCODE -ne 0) { throw 'Inno Setup failed.' }

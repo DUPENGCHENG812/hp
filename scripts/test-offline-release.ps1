@@ -89,9 +89,11 @@ try {
     try {
         Invoke-Checked '.\scripts\setup-offline.bat'
         Invoke-Checked '.\scripts\run.bat' @('--smoke-test')
+        Invoke-Checked '.\scripts\run.bat' @('--archive-smoke-test')
         $portableFixtures = Add-UpgradeFixtures $portable
         Invoke-Checked '.\scripts\setup-offline.bat'
         Invoke-Checked '.\scripts\run.bat' @('--smoke-test')
+        Invoke-Checked '.\scripts\run.bat' @('--archive-smoke-test')
         Assert-UpgradeFixtures $portableFixtures
 
         $env:LOCALAPPDATA = Join-Path $work 'User AppData'
@@ -102,15 +104,17 @@ try {
         Start-Checked $Installer $installerArgs
         $exe = Join-Path $installed 'ThermLab.exe'
         Start-Checked $exe @('--smoke-test')
+        Start-Checked $exe @('--archive-smoke-test')
         $installedFixtures = Add-UpgradeFixtures (Join-Path $env:LOCALAPPDATA 'ThermLab')
         Start-Checked $Installer $installerArgs
         Start-Checked $exe @('--smoke-test')
+        Start-Checked $exe @('--archive-smoke-test')
         Assert-UpgradeFixtures $installedFixtures
     } finally {
         Pop-Location
     }
     if (Test-RemoteTcp $address) { throw 'Network access returned during the offline tests.' }
-    Write-Host 'Offline ZIP and EXE installed and opened the dashboard. Both preserved the upgrade fixtures.'
+    Write-Host 'Offline ZIP and EXE opened the dashboard and verified SQLite/Parquet. Both preserved the upgrade fixtures.'
 } finally {
     $env:LOCALAPPDATA = $restoreLocalAppData
     $env:Path = $restorePath
