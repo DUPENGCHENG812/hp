@@ -81,3 +81,4 @@
 - **历史事件与手动标记**：历史趋势读取归档 `events` 行与 `intervals` 定常区间，绘制运行启停、手动标记、条件/配置变更及定常起止标记；手动标记通过 `Recorder.add_mark` 写入现有 rows 队列的 events 行，自动带 Run/Condition/ConfigVersion，不新建存储。
 - **验收脚本**：`phase3-history-acceptance.py` 现在同时断言 start/stop/manual 事件与至少两个定常区间标记进入历史趋势。
 - **源码审查修复**：自定义温差公式按物理属性（`difference_keys`/公式单位 K）转换；历史事件详情读取 payload 中的备注与原因；主/副趋势共用同一持久化入口；定常区间排除被修订版本并支持多 Run；历史曲线容量按单条曲线最大点数分配；名称与单位优先读取归档实验配置。
+- **后续登记**：Phase 3J（SA/EA 风扇单体调试）与 [开发者维护手册](developer-guide.md) 已登记为独立任务，不在本阶段实施。
