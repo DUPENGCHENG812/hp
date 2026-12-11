@@ -26,6 +26,7 @@ from hp_atp.core.simulation_session import SimulationSession
 from hp_atp.gui.main_window import MainWindow
 from hp_atp.gui.trend_axes import AxisSpec
 from hp_atp.simulation.config import SimulationConfig
+from hp_atp.storage.archive import Archive, analytics
 from hp_atp.storage.circuit_layout import SensorBinding
 
 
@@ -116,14 +117,16 @@ def run(args):
             rss = []
             heartbeats = []
             last = run_start
-            peak_queue = 0
+            peak_queue = archive_peak = 0
 
             def heartbeat():
-                nonlocal last, peak_queue
+                nonlocal last, peak_queue, archive_peak
                 now = monotonic()
                 heartbeats.append(max(0., (now - last) * 1000 - 50))
                 last = now
-                peak_queue = max(peak_queue, window.engine.snapshot["record"]["queue"])
+                record_snapshot = window.engine.snapshot["record"]
+                peak_queue = max(peak_queue, record_snapshot["queue"])
+                archive_peak = max(archive_peak, record_snapshot.get("archive_peak", 0))
 
             def sample_rss():
                 rss.append(round(resident_bytes() / 1048576, 2))
@@ -157,7 +160,7 @@ def run(args):
             report = {
                 "elapsed_s": duration, "startup_ms": startup, "channels": args.channels,
                 "cpu_percent": (process_time() - cpu_start) * 100 / duration,
-                "rss_mib": rss, "csv_queue_peak_sampled": peak_queue,
+                "rss_mib": rss, "csv_queue_peak_sampled": peak_queue, "archive_queue_peak_sampled": archive_peak,
                 "gui_delay_ms_mean_p95_max": summarize(heartbeats),
                 "runtime_sequence_delta": window.engine.snapshot["sequence"] - start_seq,
                 "diagnostics": window.diagnostics.snapshot(),
@@ -169,6 +172,22 @@ def run(args):
             app.processEvents()
             server.shutdown()
             source.join()
+        if args.archive:
+            archive = Archive(Path(folder) / "records/ThermoLab_Data")
+            segments = archive.list("segments")
+            with analytics() as db:
+                files = [str(archive.path(item["parquet"])) for item in segments if item["kind"] == "raw"]
+                rows, unique, missing = db.execute(
+                    "SELECT count(*), count(DISTINCT sample_id), count(*) FILTER (WHERE received_at IS NULL) "
+                    "FROM read_parquet(?)", [files],
+                ).fetchone()
+            report["archive"] = {"rows": rows, "distinct_sample_ids": unique, "missing_received_at": missing,
+                                 "phases": {item["kind"]: item["status"] for item in segments},
+                                 "verified_segments": sum(item["status"] == "verified" for item in segments),
+                                 "staging_bytes": sum(item.get("csv_bytes", 0) for item in segments),
+                                 "parquet_bytes": sum(item.get("bytes", 0) for item in segments)}
+            assert rows and rows == unique and not missing
+            assert all(item["status"] == "verified" for item in segments)
         report["requests"] = sum(server.queries.values())
         groups = Counter()
         seen = set()
@@ -188,6 +207,7 @@ def run(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--archive", action="store_true")
     parser.add_argument("--seconds", default=15, type=int)
     parser.add_argument("--channels", default=64, type=int, choices=(16, 32, 64))
     parser.add_argument("--output", required=True, type=Path)
