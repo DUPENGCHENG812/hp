@@ -1,4 +1,5 @@
 {
+  "version_management": "Version management",
   "analysis_settings": "Circuit calculations and monitoring",
   "analysis_settings_help": "Configure the active circuit’s comparison interval, formulas and P-h points.",
   "analysis_settings_open": "Open analysis settings",

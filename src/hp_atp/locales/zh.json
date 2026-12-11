@@ -1,4 +1,5 @@
 {
+  "version_management": "版本管理",
   "analysis_settings": "回路演算与监控",
   "analysis_settings_help": "配置当前回路的比较时间步、计算公式和 P-h 状态点。",
   "analysis_settings_open": "打开演算设置",

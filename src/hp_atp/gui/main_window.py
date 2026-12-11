@@ -57,6 +57,7 @@ from hp_atp.gui.trend import TrendPage
 from hp_atp.gui.home import HomePage
 from hp_atp.gui.language_settings import LanguageSettings
 from hp_atp.gui.settings_hub import SettingsHub, StorageSettings
+from hp_atp.gui.version_management import VersionManagement
 from hp_atp.gui.startup_checks import StartupChecks
 from hp_atp.gui.plans import PlanPage
 from hp_atp.gui.presenters import CircuitPresenter, ControlPresenter, StatusPresenter
@@ -164,7 +165,7 @@ class MainWindow(QMainWindow):
         self.settings_hub = SettingsHub(
             self.tr_key, self.language_settings, StorageSettings(self.tr_key, manager, settings), self.settings_page,
             self.open_connection_settings, self.open_circuit_library, self.startup_checks, self.open_analysis_settings,
-            self.diagnostic_panel,
+            self.diagnostic_panel, VersionManagement(self, manager.path.parent, Path(settings.data_directory)),
         )
         self.result_cutoff = datetime.min.replace(tzinfo=UTC)
         self.last_system_state = session.state

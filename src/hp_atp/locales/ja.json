@@ -1,4 +1,5 @@
 {
+  "version_management": "バージョン管理",
   "analysis_settings": "回路の演算・監視",
   "analysis_settings_help": "現在の回路の比較間隔、計算式、P-h 状態点を設定します。",
   "analysis_settings_open": "演算設定を開く",

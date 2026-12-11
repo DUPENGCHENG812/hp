@@ -61,6 +61,7 @@ def main() -> int:
     installed_startup_error = 72 if os.environ.get("THERMOLAB_SESSION") else 1
     parser = argparse.ArgumentParser(description=f"HP-ATP {version}")
     parser.add_argument("--config", type=Path, default=Path("runtime/settings.json"))
+    parser.add_argument("--import-runtime", type=Path, help="Import a stopped legacy runtime into an unused installation")
     parser.add_argument("--check", action="store_true", help="Run the headless startup check")
     parser.add_argument("--smoke-test", action="store_true", help="Open the dashboard briefly and verify GUI startup")
     parser.add_argument("--archive-smoke-test", action="store_true", help="Verify an isolated offline archive")
@@ -68,6 +69,19 @@ def main() -> int:
     parser.add_argument("--reset-config", action="store_true", help="Restore default settings and exit")
     parser.add_argument("--simulation-config", type=Path, default=Path("runtime/simulation.json"))
     args = parser.parse_args()
+    if args.import_runtime:
+        if not os.environ.get("THERMOLAB_SESSION"):
+            return 1
+        from hp_atp.deployment.user_files import import_runtime
+
+        try:
+            import_runtime(args.import_runtime, installed_user_root() / "runtime")
+        except (OSError, ValueError) as error:
+            import ctypes
+
+            ctypes.windll.user32.MessageBoxW(None, str(error), APP_NAME, 0x10)
+            return 1
+        return 0
     config_manager = ConfigManager(args.config)
     if args.reset_config:
         try:

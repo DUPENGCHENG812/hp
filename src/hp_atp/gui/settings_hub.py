@@ -87,7 +87,7 @@ class StorageSettings(QFrame):
 
 class SettingsHub(QWidget):
     def __init__(self, tr, language, storage, properties, open_connections, open_circuits, checks,
-                 open_analysis, system_diagnostics=None) -> None:
+                 open_analysis, system_diagnostics=None, version_management=None) -> None:
         super().__init__()
         self.tr, self.checks = tr, checks
         self.storage = storage
@@ -119,7 +119,10 @@ class SettingsHub(QWidget):
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        self._group("settings_application", (("settings_general", language), ("settings_storage", storage)))
+        application = [("settings_general", language), ("settings_storage", storage)]
+        if version_management is not None:
+            application.append(("version_management", version_management))
+        self._group("settings_application", application)
         self._group("settings_lab", (
             ("device_settings", self._action(self.connection_detail, "settings_open_devices", open_connections)),
             ("circuit_library", self._action(self.circuit_detail, "settings_open_circuits", open_circuits)),
