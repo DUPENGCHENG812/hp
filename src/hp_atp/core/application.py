@@ -199,6 +199,7 @@ def main() -> int:
                             capture("version-management")
                             window.engine.invoke("recorder_start", {"name": "Synthetic release fixture"},
                                                  origin="SIMULATION")
+                            window.consume_runtime()
                             page.refresh()
                             if "記録" not in page.status.text():
                                 raise ValueError(page.status.text())

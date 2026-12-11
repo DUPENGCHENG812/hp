@@ -65,6 +65,7 @@ class VersionManagement(QWidget):
         self.form.addRow("更新可否・更新不可の理由", self.status)
         self.form.addRow("復元可能なバージョン", self.previous)
         self.form.addRow("最終更新日時", self.updated)
+        self.form.addRow(self.message)
         self.choose = self.button("更新パッケージを選択", self.select)
         self.verify = self.button("互換性チェック", self.validate)
         self.update = self.button("更新を実行", lambda: self.maintain("update"))
@@ -72,7 +73,6 @@ class VersionManagement(QWidget):
         self.button("データフォルダーを開く", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.window.archive_page.root))))
         self.button("設定をバックアップ", self.backup)
         self.button("更新履歴", self.history)
-        self.form.addRow(self.message)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
         self.timer.start(1500)
@@ -138,7 +138,10 @@ class VersionManagement(QWidget):
                 raise ValueError("インストール版の Launcher から起動してください。")
             state = self.installation.state()
             if state["previous"]:
-                previous = self.installation.rollback_target(state)
+                try:
+                    previous = self.installation.rollback_target(state)
+                except (OSError, ValueError):
+                    previous = None
             history = [event for event in state["history"] if event["action"] in ("update", "rollback", "startup recovery", "full install")]
             if history:
                 self.updated.setText(history[-1]["at"] or "—")
