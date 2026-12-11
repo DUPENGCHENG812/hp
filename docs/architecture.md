@@ -60,3 +60,7 @@ Logger 接收流、运行帧及计算结果 → ExperimentRuntime / Recorder
 Logger 采集线程旁路传递新接收事件；运行引擎继续使用原有最新数据快照判断保护。样本时间、运行观察时间、设备及 PC 时间互相独立。程序对多次读取同一快照去重。Logger 原始流的读数和原单位、换算值和 SI 单位分别进入原始归档，发送、反馈与 PID 数据分别记录在相应类别。演算保留当时的配置、可获得的输入来源及时间。现有实验服务在模式切换前结束记录，TEST 数据独立隔离。历史查询、分析结果和存储错误提示均不影响运行引擎的保护策略。
 
 详见 [长期存储](storage.md)、[数据模型](data-schema.md) 和 [Phase 2D 验收](phase2d-audit.md)。
+
+## Phase D 部署
+
+Windows Launcher 串行管理安装版会话。在 Experiment Runtime 线程预留维护状态，通过 Recorder 和后台归档状态检查后，应用关闭，再由 Launcher 验证及切换并行安装的程序目录。用户运行时保留在原 LocalAppData 路径。程序镜像使用临时隔离数据进行健康检查。详情见 [部署](deployment.md) 与 [更新协议](update-protocol.md)。

@@ -16,14 +16,14 @@
 
 ### EXE 安装
 
-1. 从 [GitHub Releases](https://github.com/DUPENGCHENG812/hp/releases) 下载 `ThermoLab_Setup.exe`。安装前可用 PowerShell 的 `Get-FileHash .\ThermoLab_Setup.exe -Algorithm SHA256` 与同一版本的 `SHA256SUMS.txt` 核对。
+1. 从 [GitHub Releases](https://github.com/DUPENGCHENG812/hp/releases) 下载 `ThermoLab_Setup_vX.Y.Z_x64.exe`。安装前可用 PowerShell 的 `Get-FileHash .\ThermoLab_Setup_vX.Y.Z_x64.exe -Algorithm SHA256` 与同一版本的 `SHA256SUMS.txt` 核对。
 2. 双击安装程序，完成后从开始菜单启动。安装器包含运行所需的 Python 和依赖。默认安装路径为 `%LOCALAPPDATA%\Programs\ThermLab`。
 3. 每用户设置、日志和默认实验数据存放在 `%LOCALAPPDATA%\ThermLab\runtime`。REFPROP 和现场仪表驱动按设备要求另行配置。
 
 ### 离线 ZIP 安装
 
 1. 安装 64 位 Python 3.12 及 Python Launcher，用 `py -3.12 --version` 核对版本。
-2. 从同一 Release 下载 `ThermoLab_Offline.zip`，完整解压到可写目录，保留其中的 `wheels` 文件夹。Release 页自动生成的 `Source code (zip)` 不含依赖 wheel。
+2. 从同一 Release 下载 `ThermoLab_Offline_vX.Y.Z.zip`，完整解压到可写目录，保留其中的 `wheels` 文件夹。Release 页自动生成的 `Source code (zip)` 不含依赖 wheel。
 3. 在包含 `main.py` 的目录运行以下命令。安装脚本只查找解压后的本地 wheel，每次日常启动只运行第二条。
 
    ```powershell
@@ -31,7 +31,7 @@
    .\scripts\run.bat
    ```
 
-同一公司有多台电脑时，可在联网的 Windows x64 电脑运行 `.\scripts\prepare-offline.bat`，将生成的 `dist\ThermoLab_Offline.zip` 带到离线电脑。联网开发机可继续用 `.\scripts\setup.bat` 安装源码环境。若联网安装提示找不到 `setuptools>=68`，检查公司代理或批准的 Python 镜像后重试。
+同一公司有多台电脑时，可在联网的 Windows x64 电脑运行 `.\scripts\prepare-offline.bat`，将生成的 `dist\ThermoLab_Offline_vX.Y.Z.zip` 带到离线电脑。联网开发机可继续用 `.\scripts\setup.bat` 安装源码环境。若联网安装提示找不到 `setuptools>=68`，检查公司代理或批准的 Python 镜像后重试。
 
 首次启动进入主页，内置测定项目在无数据时显示「—」。从窗口底部打开「起動時チェック」可查看 REFPROP、串口和仪表 TCP 诊断。
 
@@ -291,3 +291,7 @@ LR8450 的 `VREAL?` 响应只提供数值。详情中的「PC受信時刻」是�
 在「保管・バックアップ」中的「保管先・分割・自動バックアップ設定」选择保管模式、OneDrive 目录和备份间隔。Parquet 正式保管通过「長期データ」查看和导出。继续生成旧版格式可选择「Parquet 正式保管 ＋ 旧 CSV 互換出力」。既有实验文件仍在原处。
 
 状态显示本地复制完成后，从 OneDrive Web 下载对应备份到独立本地目录，再用「OneDrive から取得したバックアップを検証」检查。通过后如需回收空间，结束记录并打开「検証済み暫定 CSV の整理」，核对批次及大小后明确批准。完全保管或永久保留设置下暂存 CSV 不进入清理。恢复时选完整下载的备份和新本地目录。详见 [长期存储和 Windows 容量测试](storage.md)。
+
+## Windows 版本管理
+
+实验电脑推荐安装 Windows EXE。通过「設定 → バージョン管理」查看软件及数据格式版本，选择本地更新 ZIP、检查兼容性、更新、回退或备份设置。执行前等待实验、控制、记录和归档结束。现场使用过 Hardware 模式后，应用内更新和回退要求可确认的设备安全状态，当前版本应在现场安全停机后使用完整安装器维护。步骤见 [Windows 部署](deployment.md)。

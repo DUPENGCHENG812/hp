@@ -18,15 +18,15 @@ Heat Pump Automated Test Platform
 
 | 安装方式 | 适用环境 | 步骤 |
 | --- | --- | --- |
-| `ThermoLab_Setup.exe` | Windows x64，离线使用，程序自带 Python 运行环境 | 运行 EXE 安装，从开始菜单启动 |
-| `ThermoLab_Offline.zip` | 已安装 64 位 Python 3.12 和 Python Launcher，需要源码或 BAT 启动 | 完整解压，运行 `scripts\setup-offline.bat`，再运行 `scripts\run.bat` |
+| `ThermoLab_Setup_vX.Y.Z_x64.exe` | Windows x64，离线使用，程序自带 Python 运行环境 | 运行 EXE 安装，从开始菜单启动 |
+| `ThermoLab_Offline_vX.Y.Z.zip` | 已安装 64 位 Python 3.12 和 Python Launcher，需要源码或 BAT 启动 | 完整解压，运行 `scripts\setup-offline.bat`，再运行 `scripts\run.bat` |
 | GitHub 源码 | 可联网的开发电脑 | 运行 `scripts\setup.bat`，再运行 `scripts\run.bat` |
 
-离线 ZIP 的 `wheels` 目录含 Windows x64 Python 3.12 所需的运行、测试和构建依赖。GitHub 自动生成的 `Source code (zip)` 是源码快照。自行制作离线包时，在能访问 PyPI 或公司镜像的 Windows x64 电脑上运行 `scripts\prepare-offline.bat`，然后把 `dist\ThermoLab_Offline.zip` 复制到目标电脑。
+离线 ZIP 的 `wheels` 目录含 Windows x64 Python 3.12 所需的运行、测试和构建依赖。GitHub 自动生成的 `Source code (zip)` 是源码快照。自行制作离线包时，在能访问 PyPI 或公司镜像的 Windows x64 电脑上运行 `scripts\prepare-offline.bat`，然后把 `dist\ThermoLab_Offline_vX.Y.Z.zip` 复制到目标电脑。
 
 ```powershell
 .\scripts\prepare-offline.bat
-Get-FileHash .\dist\ThermoLab_Offline.zip -Algorithm SHA256
+Get-FileHash .\dist\ThermoLab_Offline_vX.Y.Z.zip -Algorithm SHA256
 ```
 
 发布附件的哈希见同一 Release 中的 `SHA256SUMS.txt`。安装包带有 Python 软件依赖，现场仪表驱动和授权 REFPROP 仍需单独安装。
@@ -103,3 +103,5 @@ Micro Motion 1700 使用现场提供的 1–5 V 采集范围。填写 LR8450 输
 在设置页填写 REFPROP 安装位置（或设置 RPPREFIX），按需指定 DLL，然后测试连接或保存配置。记录及暂停期间使用实验开始时的计算配置。获授权的安装完成后，热力学页显示状态点和 P-h 图，并可保存、载入循环用于对比。无法初始化时应用继续模拟运行，依赖物性的字段显示 N/A。详见 [热力学计算](docs/thermodynamics.md)。
 
 Phase 5 尚待完善通用设置、完整语言交互、故障与 LabVIEW NDJSON 对接文档。
+
+Windows 安装、离线更新与源码迁移请参阅 [部署说明](docs/deployment.md)。
