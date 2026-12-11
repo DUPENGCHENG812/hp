@@ -112,10 +112,10 @@ def writer_lock(root):
 
 
 class Archive:
-    def __init__(self, root):
+    def __init__(self, root, *, database=None):
         self.root = Path(root).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
-        self.database = self.root / "catalog.sqlite"
+        self.database = self.root / "catalog.sqlite" if database is None else database
         with self.connect() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
             if version > 1:
@@ -278,13 +278,13 @@ class Archive:
             return self.save("segments", {**segment, "status": "verified", "rows": after[0],
                                            "first_at": utc(after[1].replace(tzinfo=UTC)), "last_at": utc(after[2].replace(tzinfo=UTC)),
                                            "sha256": digest(output), "bytes": output.stat().st_size,
-                                           "csv_bytes": spool.stat().st_size})
+                                           "csv_bytes": spool.stat().st_size, "csv_sha256": digest(spool)})
         finally:
             partial.unlink(missing_ok=True)
             if owned:
                 db.close()
 
-    def rebuild(self):
+    def rebuild(self, *, check=lambda: None):
         """Re-register portable metadata after a move or restoration of the catalog."""
         for table, pattern in (
             ("projects", "projects/*/project.json"),
@@ -293,6 +293,7 @@ class Archive:
             ("segments", "projects/*/runs/*/*/*/*.segment.json"),
         ):
             for path in self.root.glob(pattern):
+                check()
                 item = json.loads(path.read_text(encoding="utf-8"))
                 if table == "segments" and item["status"] == "verified":
                     target = self.path(item["parquet"])
