@@ -1,0 +1,354 @@
+{
+  "elapsed_s": 8.001081917000192,
+  "startup_ms": 710.1506990002235,
+  "channels": 32,
+  "cpu_percent": 12.540626872824152,
+  "rss_mib": [
+    246.29,
+    250.18,
+    250.5,
+    250.52,
+    250.53,
+    250.54,
+    250.54,
+    250.54,
+    250.54,
+    250.55
+  ],
+  "csv_queue_peak_sampled": 1,
+  "archive_queue_peak_sampled": 2,
+  "gui_delay_ms_mean_p95_max": [
+    0.818,
+    0.626,
+    82.707
+  ],
+  "runtime_sequence_delta": 16,
+  "diagnostics": [
+    {
+      "trend": [
+        4.626818764603847,
+        5.206393000662501,
+        63.48070700005337
+      ],
+      "render": [
+        10.168578352931945,
+        8.415349000642891,
+        102.14082199945551
+      ],
+      "measurements_gui": [
+        1.80772737502366,
+        2.6077780003106454,
+        3.512483999656979
+      ],
+      "event_delay": [
+        0.731637112514818,
+        0.8824810005535255,
+        42.293310000241036
+      ],
+      "acquisition": [
+        0.002995749980527762,
+        0.0035260000004200265,
+        0.00358500074071344
+      ],
+      "protection": [
+        0.0038457500295407954,
+        0.00426600036007585,
+        0.004446999810170382
+      ],
+      "sample": [
+        1.552530375022343,
+        1.8229930001325556,
+        2.532925999730651
+      ],
+      "csv": [
+        0.32728537496495846,
+        1.0153929997613886,
+        1.2853809994339827
+      ],
+      "sample_period": [
+        500.00185120000725,
+        500.31664699963585,
+        500.36095500036026
+      ],
+      "protection_period": [
+        500.0022264666768,
+        500.2704469998207,
+        501.36259800001426
+      ],
+      "refprop": [
+        0.09988574993258226,
+        0.10324600043531973,
+        0.10821300020324998
+      ]
+    },
+    {
+      "trend": 34,
+      "render": 17,
+      "measurements_gui": 16,
+      "event_delay": 80,
+      "acquisition": 16,
+      "protection": 16,
+      "stale": 0,
+      "sample": 16,
+      "csv": 16,
+      "sample_period": 15,
+      "protection_period": 15,
+      "refprop": 4
+    }
+  ],
+  "communications": {
+    "queue": 0,
+    "view_drops": 0,
+    "record": "recording",
+    "devices": {
+      "board:6df26f5fba015cbe8a774fd8964ce09b": {
+        "state": "unconfigured",
+        "timeouts": 0,
+        "reconnects": 0,
+        "response_ms": null,
+        "sweep_ms": null,
+        "channels": {}
+      },
+      "WT1806R": {
+        "state": "unconfigured",
+        "timeouts": 0,
+        "reconnects": 0,
+        "response_ms": null,
+        "sweep_ms": null,
+        "channels": {}
+      },
+      "LR8450": {
+        "state": "receiving",
+        "timeouts": 0,
+        "reconnects": 0,
+        "response_ms": 2.1896469997955137,
+        "sweep_ms": 124.65549299940903,
+        "channels": {
+          "CH1_1": {
+            "age_ms": 17.538999999999998,
+            "update_ms": 250.01352300023427,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_2": {
+            "age_ms": 5.439,
+            "update_ms": 250.11905700011994,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_3": {
+            "age_ms": 245.085,
+            "update_ms": 250.0676999998177,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_4": {
+            "age_ms": 238.02,
+            "update_ms": 251.4509590000671,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_5": {
+            "age_ms": 235.554,
+            "update_ms": 251.06256300023233,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_6": {
+            "age_ms": 233.34199999999998,
+            "update_ms": 250.0454359997093,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_7": {
+            "age_ms": 230.793,
+            "update_ms": 250.12770099965564,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_8": {
+            "age_ms": 228.574,
+            "update_ms": 250.14368499978445,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_9": {
+            "age_ms": 226.31,
+            "update_ms": 250.03556100000424,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_10": {
+            "age_ms": 223.796,
+            "update_ms": 250.05499100007,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_11": {
+            "age_ms": 221.20999999999998,
+            "update_ms": 250.03303799985588,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_12": {
+            "age_ms": 218.018,
+            "update_ms": 250.0177050005732,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_13": {
+            "age_ms": 215.517,
+            "update_ms": 250.04948200057697,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_14": {
+            "age_ms": 211.822,
+            "update_ms": 250.05292799960444,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_15": {
+            "age_ms": 209.617,
+            "update_ms": 250.04643800002668,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_16": {
+            "age_ms": 207.122,
+            "update_ms": 250.08609799988335,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_17": {
+            "age_ms": 204.416,
+            "update_ms": 250.08536700079276,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_18": {
+            "age_ms": 200.292,
+            "update_ms": 248.35218000043824,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_19": {
+            "age_ms": 194.23399999999998,
+            "update_ms": 249.42068299969833,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_20": {
+            "age_ms": 187.244,
+            "update_ms": 249.81617999947048,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_21": {
+            "age_ms": 176.224,
+            "update_ms": 250.05148600030225,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_22": {
+            "age_ms": 173.759,
+            "update_ms": 250.05486999998539,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_23": {
+            "age_ms": 168.887,
+            "update_ms": 250.16353399951186,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_24": {
+            "age_ms": 166.50699999999998,
+            "update_ms": 250.3644179996627,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_25": {
+            "age_ms": 164.302,
+            "update_ms": 250.36549899959937,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_26": {
+            "age_ms": 159.87199999999999,
+            "update_ms": 250.17052600014722,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_27": {
+            "age_ms": 157.596,
+            "update_ms": 250.26143299965042,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_28": {
+            "age_ms": 155.355,
+            "update_ms": 250.32198400003836,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_29": {
+            "age_ms": 152.648,
+            "update_ms": 250.76657600038743,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_30": {
+            "age_ms": 149.654,
+            "update_ms": 250.13925900020695,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_31": {
+            "age_ms": 147.43200000000002,
+            "update_ms": 250.18037999961962,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          },
+          "CH1_32": {
+            "age_ms": 145.22199999999998,
+            "update_ms": 250.19804699968518,
+            "valid": true,
+            "timestamp_source": "pc_receive"
+          }
+        }
+      },
+      "Simulation": {
+        "state": "disconnected",
+        "timeouts": 0,
+        "reconnects": 0,
+        "response_ms": null,
+        "sweep_ms": null,
+        "channels": {}
+      }
+    }
+  },
+  "protection": [],
+  "csv_error": "",
+  "archive": {
+    "rows": 1024,
+    "distinct_sample_ids": 1024,
+    "missing_received_at": 0,
+    "phases": {
+      "events": "verified",
+      "raw": "verified",
+      "calculated": "verified"
+    },
+    "verified_segments": 3,
+    "staging_bytes": 465300,
+    "parquet_bytes": 46392
+  },
+  "requests": 1090,
+  "csv_rows": 512,
+  "csv_frames": 16,
+  "csv_invalid": 0,
+  "csv_duplicate_keys": 0,
+  "csv_frames_by_row_count": {
+    "32": 16
+  }
+}

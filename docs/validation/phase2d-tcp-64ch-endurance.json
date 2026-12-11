@@ -1,0 +1,51 @@
+{
+  "csv_snapshots": 7220,
+  "csv_rows": 462080,
+  "csv_invalid_rows": 64,
+  "csv_frames_by_row_count": {
+    "64": 7220
+  },
+  "archive_verified_segments": 8,
+  "archive_parquet_bytes": 27205603,
+  "archive_staging_bytes": 423568372,
+  "process_cpu_s_including_startup": 643.63,
+  "observer_elapsed_s": 516.497717444,
+  "archived_kinds": {
+    "calculated": {
+      "rows": 20631,
+      "distinct": 20631,
+      "no_receipt_time": 20631,
+      "invalid": 19046
+    },
+    "events": {
+      "rows": 3,
+      "distinct": 3,
+      "no_receipt_time": 3,
+      "invalid": 0
+    },
+    "raw": {
+      "rows": 919211,
+      "distinct": 919211,
+      "no_receipt_time": 0,
+      "invalid": 0
+    },
+    "status": {
+      "rows": 64,
+      "distinct": 64,
+      "no_receipt_time": 64,
+      "invalid": 64
+    }
+  },
+  "status_reasons": {
+    "device_timeout": 64
+  },
+  "parquet_mode_values": [
+    "HARDWARE"
+  ],
+  "scenario": "Synthetic LR8450 server (no physical devices)",
+  "duration_config_s": 3610,
+  "channels": 64,
+  "last_heartbeat_s": 3599,
+  "rss_sample_max_mib": 269.2,
+  "strict_health_check": "failed due to invalid CSV observations"
+}

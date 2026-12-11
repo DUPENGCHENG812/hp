@@ -36,6 +36,12 @@
 
 原始数字可复核。[24 小时写入](validation/phase2d-writer-24h.json) · [测点矩阵](validation/phase2d-writer-matrix.json) · [128 测点 7 天](validation/phase2d-capacity-7d-128ch.json) · [60 天](validation/phase2d-capacity-60d.json) · [90 天](validation/phase2d-capacity-90d.json)
 
+## 模拟 LR8450 连续采集
+
+64 频道的第二轮 Qt + 模拟 TCP 试验按 3,610 s 定时运行，记录 7,220 个完整的 64 项兼容 CSV 帧。封存的 8 个分块包含 919,211 条独立的有效原始接收记录，每条都有 PC 接收时间。另外归档了 64 个 `device_timeout` 无效状态，兼容 CSV 中对应 64 个无效观测。基准的零无效读数判定未通过。长跑留存数据的分块和样本 ID 核对通过。首轮也到达结束点，但原基准在断言失败前没有写出诊断报告。
+
+第二轮 CPU 时间为约 644 s，RSS 采样峰值约 269 MiB。423.6 MB 暂存 CSV 压缩为 27.2 MB Parquet。并行容量测试及同进程 TCP 模拟服务器都可能影响该次 CPU 和通信时间。32 频道的独立短测验证 1,024 条原始接收记录全部有效。[64 频道长跑留存数据核对](validation/phase2d-tcp-64ch-endurance.json) · [32 频道短测](validation/phase2d-tcp-32ch-smoke.json)
+
 ## 容量边界
 
 128 测点、500 ms 基准混合采样在 7 天完成全量验证。按该数据的 1.35 GB / 7 天推算，60 天 Parquet 约 11.6 GB，另有约 250 GB 源 CSV。当前 Cloud 数据卷总容量 7.9 GiB，无法执行这一密度的 60 天全量测试。16 测点完成 60 天和 90 天全量压缩数据验收。60 / 90 天仍需在实际记录主机上根据测点数量、间接采样率、CSV 和备份保留方案规划磁盘。
