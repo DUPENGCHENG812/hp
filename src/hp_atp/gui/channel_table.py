@@ -1,7 +1,7 @@
 """Sortable channel presentation with stable source rows and selection."""
 
 from PySide6.QtCore import QSortFilterProxyModel, Qt
-from PySide6.QtGui import QColor, QStandardItem, QStandardItemModel
+from PySide6.QtGui import QColor, QFont, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QTableView
 
 from hp_atp.gui import theme
@@ -13,6 +13,7 @@ NUMBER_COLUMNS = (3, 4)
 
 
 GROUP = CHANGE_RATE + 1
+FAVORITE = GROUP + 1
 
 
 class ChannelSummaryModel(QSortFilterProxyModel):
@@ -21,6 +22,7 @@ class ChannelSummaryModel(QSortFilterProxyModel):
         self.headers = tuple(tr(key) for key in ("channel", "measurement_value", "unit", "measurement_change", "status"))
         self.query = self.group = ""
         self.combined = False
+        self.favorites_only = False
         self.setSortRole(SORT_VALUE)
         self.setDynamicSortFilter(False)
 
@@ -31,6 +33,17 @@ class ChannelSummaryModel(QSortFilterProxyModel):
         if self.rowCount():
             self.dataChanged.emit(self.index(0, 1), self.index(self.rowCount() - 1, 1),
                                   [Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ToolTipRole])
+
+    def set_favorites_only(self, value):
+        if self.favorites_only == value:
+            return
+        if hasattr(self, "beginFilterChange"):
+            self.beginFilterChange()
+            self.favorites_only = value
+            self.endFilterChange(QSortFilterProxyModel.Direction.Rows)
+        else:
+            self.favorites_only = value
+            self.invalidateFilter()
 
     def set_filters(self, query, group):
         if hasattr(self, "endFilterChange"):
@@ -44,6 +57,8 @@ class ChannelSummaryModel(QSortFilterProxyModel):
     def filterAcceptsRow(self, row, parent):
         source = self.sourceModel()
         name = source.index(row, 1, parent)
+        if self.favorites_only and not name.data(FAVORITE):
+            return False
         group = name.data(GROUP) or ""
         return (not self.group or group == self.group) and self.query in f"{name.data()} {group}".casefold()
 
@@ -56,6 +71,10 @@ class ChannelSummaryModel(QSortFilterProxyModel):
         return super().headerData(section, orientation, role)
 
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        if index.column() == 1 and role == Qt.ItemDataRole.FontRole and self.data(index, FAVORITE):
+            font = QFont()
+            font.setBold(True)
+            return font
         if index.column() == 3:
             rate = super().data(index, CHANGE_RATE)
             if role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ForegroundRole):

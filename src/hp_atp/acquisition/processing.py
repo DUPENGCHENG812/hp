@@ -59,10 +59,11 @@ class CircuitPresenter:
         return True
 
     def update(self, *, session, property_service, want_diagram: bool, now: datetime,
-               overrides=None, test_generation=None, simulation=False, simulated=None, airflow_formulas=None, max_skew=None):
+               overrides=None, test_generation=None, simulation=False, simulated=None, airflow_formulas=None,
+               airflow_ranges=None, max_skew=None):
         diagram = self.diagram
         resolved = self.readings.resolve(diagram, simulated or {}, simulation, now)
-        self.model.actual = with_fan_airflow(resolved, airflow_formulas or {})
+        self.model.actual = with_fan_airflow(resolved, airflow_formulas or {}, airflow_ranges)
         self.model.frame = self.model.actual
         if overrides is not None:
             overrides = {key: value for key, value in overrides.items()

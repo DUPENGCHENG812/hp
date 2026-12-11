@@ -358,7 +358,8 @@ class MainWindow(QMainWindow):
     def synchronize_runtime_options(self):
         options = (self.stack.currentWidget() is self.thermo or
                    (self.stack.currentWidget() is self.home and not self.home.sections["ph"].isHidden()),
-                   dict(self.home.airflow_formulas), self.control_modes.currentData(), self.stability.settings)
+                   dict(self.home.airflow_formulas), self.control_modes.currentData(), self.stability.settings,
+                   dict(self.home.airflow_calibrations))
         if options != self._runtime_options:
             try:
                 self.engine.submit("set_options", *options)
@@ -449,13 +450,28 @@ class MainWindow(QMainWindow):
         self.mode_selector.currentIndexChanged.connect(
             lambda: self.perform(lambda: self.switch_run_mode(self.mode_selector.currentData())))
         brand_row.addWidget(self.mode_selector)
+        self.estop_button = QPushButton(self.tr_key("emergency"))
+        self.estop_button.setObjectName("estop")
+        self.estop_button.setAccessibleName(self.tr_key("emergency"))
+        self.estop_button.setToolTip(self.tr_key("monitor_no_hardware_stop"))
+        self.estop_button.setEnabled(False)
+        self.estop_button.clicked.connect(lambda: self.perform_control("estop", self.session.emergency_stop))
+        brand_row.addWidget(self.estop_button)
         measurements = QPushButton(self.tr_key("measurement"))
+        measurements.setMinimumWidth(measurements.sizeHint().width())
         measurements.clicked.connect(self.open_measurement_registry)
         brand_row.addWidget(measurements)
         self.test_button = QPushButton(self.tr_key("test_mode"))
+        self.test_button.setMinimumWidth(self.test_button.sizeHint().width())
         self.test_button.clicked.connect(self.open_protection_test)
         brand_row.addWidget(self.test_button)
         layout.addLayout(brand_row)
+        self.alarm_banner = QLabel()
+        self.alarm_banner.setObjectName("alarmBanner")
+        self.alarm_banner.setWordWrap(False)
+        self.alarm_banner.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
+        self.alarm_banner.hide()
+        layout.addWidget(self.alarm_banner)
         self.header_status = QWidget()
         live = QHBoxLayout(self.header_status)
         live.setContentsMargins(0, 0, 0, 0)
@@ -1455,6 +1471,7 @@ class MainWindow(QMainWindow):
             simulation=self.run_modes.mode == RunMode.SIMULATION,
             simulated=simulation_frame(self.session, self.run_modes.mode),
             airflow_formulas=self.home.airflow_formulas,
+            airflow_ranges=self.home.airflow_ranges(),
         )
         if self.run_modes.mode == RunMode.SIMULATION:
             self.circuit_data.model.cycle = self.current_calculation()
@@ -1649,6 +1666,7 @@ class MainWindow(QMainWindow):
         self.simulation_button.setDisabled(self.run_modes.mode != RunMode.SIMULATION)
         for key, badge in self.header_badges.items():
             badge.update_value(*statuses[key])
+        self.update_alarm_banner(statuses.get("alarm", ("—", "neutral")), connected)
         self.status.update_value(self.tr_key("test_mode_notice") if testing else snapshot.footer_text,
                                  "danger" if testing else snapshot.data_tone)
         self.simulation_button.setText(self.tr_key("monitor_disconnect_virtual" if connected else "monitor_connect_virtual"))
@@ -1669,6 +1687,25 @@ class MainWindow(QMainWindow):
             self.experiment.update_controls()
         if force or self.stack.currentIndex() == self.pages["manual"]:
             self.render_manual(manual_control, connected, testing, state)
+
+    def update_alarm_banner(self, alarm, connected):
+        """Keep the software emergency stop and the active alarm in the fixed top bar."""
+        simulation = self.run_modes.mode == RunMode.SIMULATION
+        self.estop_button.setEnabled(simulation and connected)
+        self.estop_button.setToolTip(self.tr_key("emergency") if simulation and connected
+                                     else self.tr_key("monitor_no_hardware_stop"))
+        text, tone = alarm
+        if tone in ("danger", "warning") and text and text != "—":
+            banner = f"{self.tr_key('alarm')}  {text}"
+            if self.alarm_banner.text() != banner:
+                self.alarm_banner.setText(banner)
+            if self.alarm_banner.property("tone") != tone:
+                self.alarm_banner.setProperty("tone", tone)
+                self.alarm_banner.style().unpolish(self.alarm_banner)
+                self.alarm_banner.style().polish(self.alarm_banner)
+            self.alarm_banner.show()
+        else:
+            self.alarm_banner.hide()
 
     def render_actuators(self, *, frame, connected, testing, manual_control, state):
         hardware = self.run_modes.mode == RunMode.HARDWARE

@@ -137,6 +137,13 @@ def stylesheet(language: str) -> str:
         QPushButton#stop {{ background: {WARNING_LIGHT}; color: {WARNING}; border-color: {WARNING}; }}
         QPushButton#estop {{ background: {DANGER}; color: {SURFACE}; border-color: {DANGER}; font-weight: 700; }}
         QPushButton#start:hover, QPushButton#estop:hover {{ border-color: {TEXT}; }}
+        QLabel#alarmBanner {{
+            background: {DANGER_LIGHT}; color: {DANGER}; border: 1px solid {DANGER};
+            border-radius: 3px; padding: 2px 7px; font-weight: 600;
+        }}
+        QLabel#alarmBanner[tone="warning"] {{
+            background: {WARNING_LIGHT}; color: {WARNING}; border-color: {WARNING};
+        }}
         QPushButton:disabled, QPushButton#start:disabled, QPushButton#stop:disabled, QPushButton#estop:disabled {{
             background: {BACKGROUND}; color: {MUTED}; border-color: {BORDER};
         }}

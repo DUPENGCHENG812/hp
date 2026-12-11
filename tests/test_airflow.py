@@ -75,6 +75,17 @@ def test_default_simulation_record_keeps_calculated_fan_airflow(tmp_path):
     assert "measurement:ea_fan_airflow" not in data.series
 
 
+def test_airflow_respects_calibration_range():
+    stamp = datetime.now(UTC)
+    feedback = Measurement("fb_sa_fan", stamp, 1200, "rpm", RunOrigin.HARDWARE, DataSource.MEASURED)
+    formula = airflow_formula("sa_fan", "rpm / 2")
+    outside = with_fan_airflow({feedback.channel_id: feedback}, {"sa_fan": formula}, {"sa_fan": (400, 1000)})
+    assert outside["sa_fan_airflow"].invalid_reason == "airflow_out_of_range"
+    assert outside["sa_fan_airflow"].value_si is None
+    inside = with_fan_airflow({feedback.channel_id: feedback}, {"sa_fan": formula}, {"sa_fan": (400, 1500)})
+    assert inside["sa_fan_airflow"].value_si == pytest.approx(600 / 3600)
+
+
 def test_old_independent_airflow_definitions_do_not_return_as_live_channels(tmp_path):
     import json
 

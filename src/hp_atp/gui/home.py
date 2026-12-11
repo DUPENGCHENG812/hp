@@ -5,16 +5,16 @@ from datetime import UTC, datetime
 import json
 from math import isfinite
 
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import QByteArray, QSettings, Qt
 from PySide6.QtWidgets import (
-    QFormLayout, QLineEdit, QSizePolicy, QSpinBox,
+    QFormLayout, QInputDialog, QLineEdit, QSizePolicy, QSpinBox,
     QComboBox, QDialog, QDialogButtonBox, QFrame, QHeaderView,
     QHBoxLayout, QLabel, QMenu, QPlainTextEdit, QPushButton, QSplitter, QTableView, QVBoxLayout, QWidget,
 )
 
 from hp_atp.acquisition.airflow import FANS, airflow_formula
 from hp_atp.acquisition.circuit_readings import UNITS
-from hp_atp.gui.channel_table import GROUP, ChannelSummaryModel, ChannelTable
+from hp_atp.gui.channel_table import FAVORITE, GROUP, ChannelSummaryModel, ChannelTable
 from hp_atp.gui.circuit_ph import CircuitPH
 from hp_atp.gui.components import SectionHeader, StatusBadge, configure_table
 from hp_atp.gui.measurement_layout import MeasurementLayout
@@ -102,9 +102,22 @@ class HomePage(QWidget):
                     self.airflow_formulas[key] = airflow_formula(key, expression)
             except ValueError:
                 continue
+        self.airflow_calibrations = {}
+        for fan, calibration in self.read_json_preference("home/airflow/calibration", {}).items():
+            if fan not in FANS or not isinstance(calibration, dict):
+                continue
+            lower, upper = calibration.get("min"), calibration.get("max")
+            if type(lower) not in (int, float) or type(upper) not in (int, float) or not 0 <= lower <= upper:
+                continue
+            self.airflow_calibrations[fan] = {
+                "min": float(lower), "max": float(upper),
+                "version": str(calibration.get("version") or ""),
+            }
 
         self.precision = {key: value for key, value in self.read_json_preference("monitor2/precision", {}).items()
                           if type(value) is int and -1 <= value <= 10}
+        self.favorites = {value for value in self.read_json_preference("monitor2/favorites", [])
+                          if isinstance(value, str)}
         records = self.read_json_preference("monitor2/indicators", list(INDICATORS))
         self.indicators = tuple(tuple(pair) for pair in records
                                 if isinstance(pair, (list, tuple)) and len(pair) == 2
@@ -139,6 +152,9 @@ class HomePage(QWidget):
         layout_button.setMenu(menu)
         menu.addAction(tr("monitor_reset_layout"), self.reset_layout)
         menu.addAction(tr("monitor_save_layout"), self.save_splitters)
+        self.templates_menu = menu.addMenu(tr("monitor_layout_templates"))
+        self.templates_menu.aboutToShow.connect(self.refresh_template_menu)
+        menu.addAction(tr("monitor_save_template"), self.save_layout_template)
         menu.addAction(tr("monitor_fullscreen"), self.toggle_fullscreen)
         menu.addAction(tr("monitor_indicators"), self.edit_indicators)
         menu.addAction(tr("home_airflow"), self.configure_layout)
@@ -208,6 +224,10 @@ class HomePage(QWidget):
         self.measurement_layout.context_requested.connect(self.measurement_menu)
         table_options = menu.addMenu(tr("measurement_table_settings"))
         self.measurement_layout.settings_menu(table_options)
+        self.favorites_action = table_options.addAction(tr("monitor_only_favorites"))
+        self.favorites_action.setCheckable(True)
+        self.favorites_action.setChecked(self.preferences.value("measurements/favorites_only", False, type=bool))
+        self.favorites_action.toggled.connect(self.set_favorites_only)
         self.compact_columns = None
         measurements.addWidget(self.measurement_layout, 1)
         self.trend = trend
@@ -265,6 +285,7 @@ class HomePage(QWidget):
         self.focus_sizes = {}
         self.restore_splitters()
         self.update_columns()
+        self.sections["actuators"].setMinimumHeight(self.actuator_table.sizeHint().height() + 24)
         for splitter in self.splitters.values():
             splitter.setChildrenCollapsible(False)
             splitter.splitterMoved.connect(self.save_splitters)
@@ -356,7 +377,8 @@ class HomePage(QWidget):
             self.preferences.sync()
 
     def restore_splitters(self):
-        actuator_height = self.sections["actuators"].sizeHint().height()
+        actuator_height = max(self.sections["actuators"].sizeHint().height(),
+                              self.actuator_table.sizeHint().height() + 24)
         defaults = {"main": [480, 720], "left": [440, actuator_height],
                     "right": [210, 210, 140], "lower": [360, 340]}
         for key, sizes in defaults.items():
@@ -409,15 +431,93 @@ class HomePage(QWidget):
         else:
             window.showFullScreen()
 
+    def airflow_ranges(self):
+        return {fan: (calibration["min"], calibration["max"])
+                for fan, calibration in self.airflow_calibrations.items()}
+
     def configure_layout(self):
-        dialog = AirflowDialog(self.tr_key, self.airflow_formulas, self, self.actuator_feedback)
+        dialog = AirflowDialog(self.tr_key, self.airflow_formulas, self, self.actuator_feedback,
+                               self.airflow_calibrations)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.airflow_formulas = dialog.result_formulas
+            self.airflow_calibrations = dialog.result_calibrations
             for key in FANS:
                 formula = self.airflow_formulas.get(key)
                 self.preferences.setValue(f"home/airflow/{key}", formula.expression if formula else "")
+            self.preferences.setValue("home/airflow/calibration", json.dumps(self.airflow_calibrations))
             self.preferences.sync()
         dialog.deleteLater()
+
+    def set_favorites_only(self, value):
+        self.preferences.setValue("measurements/favorites_only", value)
+        self.summary_model.set_favorites_only(value)
+        self.measurement_layout.refresh(repartition=True)
+
+    def toggle_favorite(self, key):
+        (self.favorites.discard if key in self.favorites else self.favorites.add)(key)
+        self.preferences.setValue("monitor2/favorites", json.dumps(sorted(self.favorites)))
+        if key in self.row_ids:
+            row = self.row_ids.index(key)
+            self.table.source.item(row, 1).setData(key in self.favorites, FAVORITE)
+        self.filter_measurements()
+
+    def layout_templates(self):
+        prefix = "monitor2/templates/"
+        return sorted(name[len(prefix):] for name in self.preferences.allKeys() if name.startswith(prefix))
+
+    def refresh_template_menu(self):
+        self.templates_menu.clear()
+        names = self.layout_templates()
+        if not names:
+            empty = self.templates_menu.addAction(self.tr_key("monitor_no_templates"))
+            empty.setEnabled(False)
+            return
+        for name in names:
+            self.templates_menu.addAction(name, lambda checked=False, target=name: self.load_layout_template(target))
+            self.templates_menu.addAction(f"{self.tr_key('monitor_delete_template')} · {name}",
+                                          lambda checked=False, target=name: self.delete_layout_template(target))
+
+    def layout_state(self):
+        return {
+            "splitters": {key: bytes(splitter.saveState()).hex() for key, splitter in self.splitters.items()},
+            "visible": {key: action.isChecked() for key, action in self.section_actions.items()},
+            "density": self.measurement_layout.density,
+            "mode": self.measurement_layout.mode,
+            "combined": self.measurement_layout.combined,
+        }
+
+    def save_layout_template(self):
+        name, accepted = QInputDialog.getText(self, self.tr_key("monitor_save_template"),
+                                              self.tr_key("monitor_layout_name"), text="")
+        name = name.strip()
+        if not accepted or not name:
+            return
+        self.preferences.setValue(f"monitor2/templates/{name}", json.dumps(self.layout_state()))
+        self.preferences.sync()
+
+    def load_layout_template(self, name):
+        try:
+            state = json.loads(self.preferences.value(f"monitor2/templates/{name}", "", type=str))
+            splitters, visible = state["splitters"], state["visible"]
+        except (TypeError, ValueError, KeyError):
+            return
+        if self.focused_region is not None:
+            self.maximize_region(self.focused_region)
+        for key, splitter in self.splitters.items():
+            if key in splitters:
+                splitter.restoreState(QByteArray(bytes.fromhex(splitters[key])))
+        for key, action in self.section_actions.items():
+            action.setChecked(bool(visible.get(key, True)))
+            self.sections[key].setVisible(action.isChecked())
+        self.measurement_layout.set_density(state.get("density", "compact"))
+        self.measurement_layout.set_mode(state.get("mode", "auto"))
+        self.measurement_layout.set_combined(bool(state.get("combined", True)))
+        self.update_columns()
+        self.trend.redraw_requested.emit()
+
+    def delete_layout_template(self, name):
+        self.preferences.remove(f"monitor2/templates/{name}")
+        self.preferences.sync()
 
     def show_trend(self):
         if self.focused_region is not None and self.focused_region != "trend":
@@ -456,6 +556,7 @@ class HomePage(QWidget):
         return view
 
     def filter_measurements(self, *_):
+        self.summary_model.set_favorites_only(self.favorites_action.isChecked())
         self.summary_model.set_filters(self.filter_input.text(), self.groups.currentData() or "")
         self.measurement_layout.refresh(repartition=True)
 
@@ -466,6 +567,8 @@ class HomePage(QWidget):
             key = self.row_ids[self.measurement_source_row(index)]
             menu.addAction(self.tr_key("measurement_details"), lambda: self.open_details_for_index(index))
             menu.addAction(self.tr_key("monitor_precision"), lambda: self.edit_precision(key))
+            menu.addAction(self.tr_key("monitor_unfavorite" if key in self.favorites else "monitor_favorite"),
+                           lambda: self.toggle_favorite(key))
             menu.addSeparator()
         self.measurement_layout.settings_menu(menu.addMenu(self.tr_key("measurement_table_settings")))
         menu.exec(view.viewport().mapToGlobal(position))
@@ -541,6 +644,8 @@ class HomePage(QWidget):
     def rebuild_measurements(self):
         self.row_ids = list(self.entries)
         self.table.set_rows([(name, self.tr_key(kind)) for kind, name, _ in self.entries.values()])
+        for row, key in enumerate(self.row_ids):
+            self.table.source.item(row, 1).setData(key in self.favorites, FAVORITE)
         groups = set()
         for row, (kind, _, item) in enumerate(self.entries.values()):
             group = getattr(item, "group", "") or self.tr_key(kind)
@@ -626,6 +731,7 @@ class HomePage(QWidget):
                      "data_offline": ("monitor_offline_short", "neutral"),
                      "waiting_data": ("monitor_waiting_short", "neutral"),
                      "airflow_unconfigured": ("airflow_unconfigured_short", "neutral"),
+                     "airflow_out_of_range": ("airflow_out_of_range", "warning"),
                      "stale": ("stale", "warning")}
             compact_status, tone = tones.get(status, ("monitor_invalid_marker", "danger"))
             display_status = tr(status)

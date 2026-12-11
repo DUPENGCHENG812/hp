@@ -50,7 +50,7 @@ python3.12 -m venv .venv
 
 运行 `python main.py --check` 可执行无界面的启动检查，预期输出为 `HP-ATP v0.1 | SIMULATION | DISCONNECTED`。默认设置位于 [default.json](src/hp_atp/defaults/default.json)。可将其复制到 `runtime/settings.json` 后编辑，或通过 `--config` 指定其他文件。删除用户副本后使用内置默认值。设置文件无效时可用 `python main.py --reset-config` 恢复默认值，原文件会备份为 `settings.json.invalid-<时间>`。日志位于 `runtime/logs/hp-atp.log`。
 
-[需求](docs/requirements.md) · [架构](docs/architecture.md) · [开发任务清单](docs/development_roadmap.md) · [长时存储](docs/storage.md)
+[需求](docs/requirements.md) · [架构](docs/architecture.md) · [开发任务清单](docs/development_roadmap.md) · [Phase 3 GUI](docs/phase3-gui.md) · [长时存储](docs/storage.md)
 
 ## 模拟参数
 

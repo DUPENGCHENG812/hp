@@ -1,0 +1,23 @@
+# Phase 3 截图
+
+由 `scripts/phase3-screenshots.py` 生成。每张图底部附加一行标注：软件版本、Commit、逻辑分辨率、DPI 与运行模式。标注条使图片高度比窗口多约 25 px。
+
+| 文件 | 视图 | 说明 |
+| --- | --- | --- |
+| `phase3-home-<分辨率>-dpi<DPI>.png` | 主页面 | 顶栏常驻非常停止、状态条、核心指标、测定值、趋势、执行器、P-h 与自动控制摘要 |
+| `phase3-trend-1920x1080-dpi100.png` | 趋势最大化 | 多 Y 轴、保护阈值参考线与光标读数 |
+| `phase3-airflow-1920x1080-dpi100.png` | 风量公式 | SA 公式、适用转速范围、公式版本、预览与特性曲线入口 |
+| `phase3-manual-1920x1080-dpi100.png` | 手动控制 | 执行器设定值/送信值/实绩值与手动操作入口 |
+| `phase3-stability-1920x1080-dpi100.png` | 定常判定 | 稳定判定摘要与稳定区间 |
+| `phase3-protection-1920x1080-dpi100.png` | 保护触发 | 高压注入后的报警横幅、保护状态与锁定停止 |
+| `phase3-history-1920x1080-dpi100.png` | 历史实验 | Phase 2D 归档列表与区间 |
+| `phase3-diagnostics-1920x1080-dpi100.png` | 系统诊断 | 采样、界面、控制、物性与写入用时 |
+
+分辨率覆盖 1366×768、1920×1080、2560×1440，缩放覆盖 100%、125%、150%。主页面的 9 种组合均生成；其余视图以 1920×1080 @100% 生成。
+
+生成命令示例：
+
+```powershell
+$env:QT_SCALE_FACTOR = "0.625"   # 125%
+python scripts/phase3-screenshots.py --width 1920 --height 1080 --dpi 125 --output docs/screenshots/phase3
+```

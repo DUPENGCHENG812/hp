@@ -48,6 +48,8 @@ class ExperimentRuntime:
         self.diagram = None
         self.want_diagram = False
         self.airflow = {}
+        self.airflow_ranges = {}
+        self.airflow_calibrations = {}
         self.monitor = {}
         self.catalog = {}
         self.monitor_alarms = {}
@@ -79,9 +81,18 @@ class ExperimentRuntime:
         self.result_cutoff = datetime.now(UTC)
         self.archive_config_update()
 
-    def set_options(self, want_diagram, airflow, control_mode, stability):
+    def set_options(self, want_diagram, airflow, control_mode, stability, airflow_calibrations=None):
         self.want_diagram = want_diagram
         self.airflow = airflow
+        self.airflow_calibrations = airflow_calibrations or {}
+        self.airflow_ranges = {}
+        for fan, calibration in self.airflow_calibrations.items():
+            try:
+                lower, upper = float(calibration["min"]), float(calibration["max"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if isfinite(lower) and isfinite(upper) and lower <= upper:
+                self.airflow_ranges[fan] = (lower, upper)
         self.control_mode = control_mode
         if stability != self.stability.settings:
             self.stability = StabilityMonitor(stability)
@@ -232,6 +243,7 @@ class ExperimentRuntime:
             "connections": asdict(self.logger.profiles) if self.logger.profiles else None,
             "analysis": asdict(self.properties.config),
             "airflow_formulas": dict(self.airflow),
+            "airflow_calibrations": dict(self.airflow_calibrations),
             "automatic_control": asdict(self.session.safety.settings) if self.session.safety.settings else None,
             "control_mode": self.control_mode,
             "effective_protection": {"hard_bounds": effective_limits(self.session.config),
@@ -451,7 +463,8 @@ class ExperimentRuntime:
                                       now=now, overrides=test.inputs if test else None,
                                       test_generation=(self.test_id, test.generation) if test else None,
                                       simulation=mode == RunMode.SIMULATION, simulated=simulation_frame(session, mode),
-                                      airflow_formulas=self.airflow, max_skew=session.config.stale_after_s)
+                                      airflow_formulas=self.airflow, airflow_ranges=self.airflow_ranges,
+                                      max_skew=session.config.stale_after_s)
         if mode == RunMode.SIMULATION:
             result = self.properties.result
             stamp = result.timestamp if result else None
