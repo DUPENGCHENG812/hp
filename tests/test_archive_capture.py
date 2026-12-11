@@ -51,3 +51,26 @@ def test_repeated_snapshots_do_not_create_samples_and_test_isolation(tmp_path):
     with analytics() as db:
         result = raw_query(db, Archive(tmp_path), selection, ("kind", "value_si", "valid", "reason")).fetchall()
     assert result == [("raw", 300., True, None), ("status", None, False, "stale")]
+
+
+def test_automatic_stability_interval_retains_original_parameters(tmp_path):
+    from hp_atp.acquisition.stability import StabilityResult
+    from hp_atp.storage.archive import utc
+
+    capture = ArchiveCapture(tmp_path, DEFAULT_PROJECT, {"name": "stability fixture"}, "SIMULATION", BASE)
+    start = BASE + timedelta(seconds=30)
+    sample = StabilityResult("stability_stable", stable_since=start.timestamp())
+    parameters = {"window_s": 60, "maximum_range": 2, "key": "measurement:sa_temperature"}
+    capture.update_stability((sample, parameters), start + timedelta(seconds=5))
+    capture.update_stability((sample, parameters), start + timedelta(seconds=10))
+    end = start + timedelta(seconds=20)
+    capture.update_stability((StabilityResult("stability_unstable"), parameters), end)
+    run = capture.finish(end + timedelta(seconds=1)).result(10)
+    archive = Archive(tmp_path)
+    intervals = archive.list("intervals", run_id=run)
+    assert len(intervals) == 1
+    assert (intervals[0]["start"], intervals[0]["end"]) == (utc(start), utc(end))
+    assert intervals[0]["method"] == "automatic" and intervals[0]["parameters"] == parameters
+    archive.interval(archive.get("runs", run), start + timedelta(seconds=3), end,
+                     "manual", revises=intervals[0]["id"])
+    assert archive.get("intervals", intervals[0]["id"]) == intervals[0]
