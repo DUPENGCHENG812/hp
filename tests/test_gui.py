@@ -585,7 +585,10 @@ def test_monitor_splitters_fit_viewport_and_persist(tmp_path, width, height):
         home = window.home
         assert window.width() == width and window.height() == height
         assert home.measurement_summary.viewport().height() >= 130
-        for region in home.sections.values():
+        for key, region in home.sections.items():
+            if key == "ph":
+                assert region.isHidden()
+                continue
             assert region.isVisible()
             assert window.rect().contains(region.mapTo(window, region.rect().bottomRight()))
         start = home.workspace_scroll.sizes()
