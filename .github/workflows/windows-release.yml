@@ -3,7 +3,6 @@ name: Windows packages
 on:
   workflow_dispatch:
   push:
-    branches: ['phase-d-validation/**']
     tags: ['v*']
 
 permissions:

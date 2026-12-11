@@ -104,4 +104,4 @@ Micro Motion 1700 使用现场提供的 1–5 V 采集范围。填写 LR8450 输
 
 Phase 5 尚待完善通用设置、完整语言交互、故障与 LabVIEW NDJSON 对接文档。
 
-Windows 安装、离线更新与源码迁移请参阅 [部署说明](docs/deployment.md)。
+旧 `v0.1.0` Release 仍提供原文件名的安装器与开发离线 ZIP。Windows 安装、离线更新与源码迁移请参阅 [部署说明](docs/deployment.md)。
