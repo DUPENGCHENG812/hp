@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 
 from hp_atp.storage.archive import Archive, analytics
 from hp_atp.storage.archive_query import HistoryFilter, raw_query
-from hp_atp.storage.archive_writer import ArchiveWriter, DEFAULT_PROJECT
+from hp_atp.storage.archive_writer import DEFAULT_PROJECT, ArchiveWriter
 
 
 def check_archive():

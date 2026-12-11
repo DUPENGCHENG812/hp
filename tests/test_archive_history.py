@@ -122,3 +122,105 @@ def test_incremental_backup_of_sealed_block_before_record_stop(recording, tmp_pa
     assert restored.get("runs", run_id)["status"] == "backup_checkpoint"
     assert restored.get("runs", run_id)["end"] == utc(BASE + timedelta(seconds=4))
     assert len(restored.list("segments", run_id=run_id)) == 2
+
+
+def test_resume_old_csv_after_interrupted_sealing(tmp_path, monkeypatch):
+    legacy = tmp_path / "legacy"
+    legacy.mkdir()
+    first = utc(BASE)
+    second = utc(BASE + timedelta(days=1))
+    path = legacy / "monitor_data.csv"
+    path.write_text("timestamp,key,value,unit,source,valid\n"
+                    f"{first},measurement:s1,3.1,Pa,MEASURED,1\n"
+                    f"{second},measurement:s1,,Pa,MEASURED,\n", encoding="utf-8")
+    archive = Archive(tmp_path / "archive")
+    normal = archive.seal
+
+    def interrupted(*args, **kwargs):
+        normal(*args, **kwargs)
+        raise OSError("forced interruption after sealed block")
+
+    monkeypatch.setattr(archive, "seal", interrupted)
+    with pytest.raises(OSError, match="forced interruption"):
+        import_legacy(archive, legacy)
+    monkeypatch.setattr(archive, "seal", normal)
+    run = import_legacy(archive, legacy)
+    assert len(archive.list("runs")) == 1
+    with analytics() as db:
+        query = HistoryFilter(run_ids=(run["id"],))
+        rows = raw_query(db, archive, query, ("sequence", "value_si", "valid", "reason")).fetchall()
+    assert rows == [(1, 3.1, True, None), (2, None, False, "legacy_missing_or_invalid")]
+
+
+def test_interrupted_mirror_keeps_previous_verified_checkpoint(recording, tmp_path):
+    from concurrent.futures import CancelledError
+
+    from hp_atp.storage.archive_maintenance import mirror_sealed
+
+    archive, run = recording
+    target = tmp_path / "mirror"
+    folder = mirror_sealed(archive, target)
+    before = (folder / "backup.json").read_bytes()
+    archive.result(archive.get("runs", run), {"purpose": "creates another catalog revision"})
+
+    def cancel(_done, _total):
+        raise CancelledError
+
+    with pytest.raises(CancelledError):
+        mirror_sealed(archive, target, progress=cancel)
+    assert (folder / "backup.json").read_bytes() == before
+    recovered = Archive(restore(folder, tmp_path / "published-checkpoint"))
+    assert recovered.get("runs", run)["status"] == "closed"
+    assert not recovered.list("results", run_id=run)
+
+
+def test_offline_recalculation_is_immutable_and_keeps_missing_values(tmp_path):
+    from hp_atp.models.circuit_analysis import sensor_variable
+    from hp_atp.storage.archive_analysis import recalculate_formula
+
+    key = sensor_variable("temp")
+    minimum = sensor_variable("reference")
+    metadata = {"name": "Archived", "configuration": {
+        "registry": {"items": [{"id": "temp"}, {"id": "reference"}], "analysis": {"formulas": [
+            {"name": "Difference", "key": "difference", "expression": f"{key} - {minimum}", "unit": "K"},
+        ]}},
+    }}
+    writer = ArchiveWriter(tmp_path, DEFAULT_PROJECT, metadata, "SIMULATION", BASE)
+    def sample(key, value):
+        return {"kind": "raw", "measurement_id": key, "unit_si": "K", "value_si": value, "valid": True}
+    writer.submit("rows", BASE, [sample("temp", 301), sample("reference", 298)])
+    writer.submit("rows", BASE + timedelta(seconds=1), [sample("temp", 302)])
+    run = writer.finish(BASE + timedelta(seconds=3)).result(10)
+    archive = Archive(tmp_path)
+    config = archive.list("configs", run_id=run)[0]
+    before = archive.list("segments", run_id=run)
+    result = recalculate_formula(archive, run, config["id"], "difference")
+    assert result["settings"]["rows"] == 2 and result["settings"]["valid_rows"] == 1
+    assert archive.list("segments", run_id=run) == before
+    with analytics() as db:
+        result_path = archive.path(result["path"])
+        data = db.execute("SELECT value_si, valid, reason FROM read_parquet(?) ORDER BY observed_at",
+                          [str(result_path)]).fetchall()
+    assert data == [(3., True, None), (None, False, "missing_or_invalid_exact_time_input")]
+
+
+def test_cancellation_interrupts_active_duckdb_query():
+    from concurrent.futures import CancelledError, ThreadPoolExecutor
+    from threading import Event
+    from time import sleep
+
+    active = Event()
+    token = Cancellation()
+
+    def query():
+        with token.database() as connection:
+            active.set()
+            connection.execute("SELECT sum(sin(i)) FROM range(1000000000) t(i)").fetchone()
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        result = worker.submit(query)
+        assert active.wait(5)
+        sleep(.05)
+        token.cancel()
+        with pytest.raises(CancelledError):
+            result.result(5)

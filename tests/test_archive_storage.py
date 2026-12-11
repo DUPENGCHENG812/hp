@@ -139,3 +139,66 @@ def test_recover_replays_unindexed_change_and_repairs_missing_parquet(tmp_path):
     assert recover_archive(tmp_path)
     assert archive.get("runs", run_id)["name"] == "renamed"
     assert archive.path(segment["parquet"]).is_file()
+
+
+def test_unclean_process_exit_recovers_synced_csv(tmp_path):
+    import os
+    import subprocess
+    import sys
+    from textwrap import dedent
+
+    from hp_atp.storage.archive_maintenance import recover_archive
+
+    code = dedent("""
+        import os
+        import sys
+        from datetime import UTC, datetime
+        from pathlib import Path
+        from uuid import uuid4
+        from hp_atp.storage.archive import Archive, utc, writer_lock
+        from hp_atp.storage.archive_writer import Segment
+        root = Path(sys.argv[1])
+        now = datetime(2026, 1, 1, tzinfo=UTC)
+        with writer_lock(root):
+            archive = Archive(root)
+            project = archive.project("Synthetic power loss fixture")
+            run = archive.start_run(project["id"], "test", "SIMULATION", now)
+            segment = Segment(archive, run, "raw", utc(now))
+            segment.append({"sample_id": str(uuid4()), "observed_at": utc(now),
+                            "measurement_id": "pressure", "mode": "SIMULATION",
+                            "kind": "raw", "valid": True, "value_si": 2500000.0})
+            segment.checkpoint()
+            os._exit(17)
+    """)
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")}
+    process = subprocess.run([sys.executable, "-c", code, str(tmp_path)], env=env, check=False, timeout=15)
+    assert process.returncode == 17
+    assert recover_archive(tmp_path)
+    assert recover_archive(tmp_path) == []
+    archive = Archive(tmp_path)
+    assert archive.list("runs")[0]["status"] == "interrupted"
+    assert archive.list("segments")[0]["rows"] == 1
+
+
+def test_enospc_retains_synced_input_and_surfaces_error(tmp_path, monkeypatch):
+    from errno import ENOSPC
+
+    from hp_atp.storage.archive_writer import Segment
+
+    pending = Segment.pending
+
+    def interrupted(self):
+        self.checkpoint()
+        raise OSError(ENOSPC, "synthetic disk full")
+
+    monkeypatch.setattr(Segment, "pending", interrupted)
+    writer = ArchiveWriter(tmp_path, DEFAULT_PROJECT, {"name": "capacity"}, "SIMULATION", BASE)
+    writer.submit("rows", BASE, [event("retained")])
+    with pytest.raises(OSError, match="synthetic disk full"):
+        writer.finish(BASE + timedelta(seconds=1)).result(10)
+    monkeypatch.setattr(Segment, "pending", pending)
+    archive = Archive(tmp_path)
+    with writer_lock(tmp_path):
+        assert archive.recover()
+    assert archive.get("runs", writer.run_id)["status"] == "interrupted"
+    assert archive.list("segments")[0]["rows"] == 2

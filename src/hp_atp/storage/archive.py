@@ -219,6 +219,11 @@ class Archive:
             raise ValueError("Project name is required")
         return self.save("projects", dict(id=identifier or str(uuid4()), name=name, notes=notes, created=utc()))
 
+    def rename_project(self, identifier, name, notes):
+        if not name.strip():
+            raise ValueError("Project name is required")
+        return self.save("projects", {**self.get("projects", identifier), "name": name, "notes": notes})
+
     def start_run(self, project_id, name, mode, start, *, metadata=None, identifier=None):
         self.get("projects", project_id)
         if mode not in MODES:
@@ -334,7 +339,7 @@ class Archive:
                 if table in ("projects", "runs"):
                     identifier = manifest.parent.name
                 indexed = current.get(identifier)
-                if indexed and table == "segments" and indexed["status"] in {"verified", "empty"}:
+                if indexed and table == "segments" and indexed["status"] in {"verified", "empty", "damaged", "missing"}:
                     continue
                 item = json.loads(manifest.read_text(encoding="utf-8"))
                 if indexed != item:
@@ -344,9 +349,17 @@ class Archive:
         """Run under the writer lease, before opening any new CSV spool."""
         self.reconcile()
         messages = []
-        segments = [segment for segment in self.list("segments")
-                    if (segment["status"] in {"writing", "pending", "failed", "damaged"}
-                        or segment["status"] == "verified" and not self.path(segment["parquet"]).is_file())]
+        segments = []
+        for segment in self.list("segments"):
+            status = segment["status"]
+            if status in {"writing", "pending", "failed", "damaged"}:
+                segments.append(segment)
+            elif status == "missing" and self.path(segment["csv"]).is_file():
+                segments.append(segment)
+            elif status == "verified":
+                file = self.path(segment["parquet"])
+                if not file.is_file() or file.stat().st_size != segment["bytes"]:
+                    segments.append(segment)
         with (analytics() if segments else nullcontext()) as connection:
             for segment in segments:
                 spool = self.path(segment["csv"])

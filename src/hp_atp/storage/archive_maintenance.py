@@ -7,11 +7,12 @@ import os
 import shutil
 import sqlite3
 from datetime import datetime
+from math import isfinite
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
-from hp_atp.storage.archive import Archive, atomic_json, digest, publish, sync_directory, utc, writer_lock
+from hp_atp.storage.archive import Archive, analytics, atomic_json, digest, publish, sync_directory, utc, writer_lock
 from hp_atp.storage.archive_writer import DEFAULT_PROJECT, Rotation, Segment
 
 LEGACY = {
@@ -112,6 +113,9 @@ def backup(archive, directory, run_ids=(), *, check=lambda: None, progress=lambd
             for item in snapshot.list(table):
                 check()
                 atomic_json(temporary / snapshot.metadata_path(table, item), item)
+                if table == "results" and result_file(item):
+                    relative, expected = result_file(item)
+                    copy_verified(archive.path(relative), temporary / relative, expected, check=check)
                 if table != "segments":
                     continue
                 if item["status"] == "verified":
@@ -178,14 +182,19 @@ def legacy_rows(path, mode, timezone):
             if stamp is None:
                 raise ValueError(f"Missing timestamp in {path.name}, line {line_number}")
             value = row.get("value_si", row.get("value"))
+            points = kind in {"raw", "calculated"}
+            number = float(value) if value and points else None
+            if number is not None and not isfinite(number):
+                number = None
+            valid = (row.get("valid") or "").lower() not in {"0", "false"} and (number is not None or not points)
             # monitor_data timestamps represent snapshots; no device timestamp was recorded.
             yield stamp, {
                 "kind": kind, "measurement_id": (row.get("key") or row.get("channel") or row.get("metric")
                                                   or row.get("signal") or row.get("actuator") or "legacy_alarm"),
-                "observed_at": stamp, "value_si": float(value) if value and kind in {"raw", "calculated"} else None,
+                "observed_at": stamp, "value_si": number,
                 "unit_si": row.get("unit_si", row.get("unit")), "source": row.get("source") or "LEGACY_UNKNOWN",
-                "reason": row.get("reason") or ("legacy_invalid" if row.get("valid") == "0" else None),
-                "valid": row.get("valid") != "0", "time_basis": "legacy_snapshot" if path.name == "monitor_data.csv"
+                "reason": row.get("reason") or ("legacy_missing_or_invalid" if not valid else None),
+                "valid": valid, "time_basis": "legacy_snapshot" if path.name == "monitor_data.csv"
                 else "legacy_unconfirmed", "payload": {**row, "original_file": path.name, "line": line_number},
                 "mode": mode,
             }
@@ -202,70 +211,101 @@ def import_legacy(archive, source, project_id=DEFAULT_PROJECT, *, timezone=None,
         checksums[meta.name] = digest(meta)
     fingerprint = hashlib.sha256(json.dumps(checksums, sort_keys=True).encode()).hexdigest()
     identifier = str(uuid5(NAMESPACE_URL, f"thermolab-legacy-{fingerprint}"))
-    if archive.path(f"legacy-imports/{identifier}.json").exists():
-        previous = json.loads(archive.path(f"legacy-imports/{identifier}.json").read_text(encoding="utf-8"))
-        run = archive.get("runs", previous["run_id"])
-        if run["status"] != "closed":
-            raise ValueError("An interrupted import exists; inspect it before retrying")
-        return run
+    marker = archive.path(f"legacy-imports/{identifier}.json")
     metadata = json.loads(meta.read_text(encoding="utf-8")) if meta.exists() else {}
     mode = metadata.get("origin", "LEGACY_UNKNOWN")
     if mode == "TEST":
         raise ValueError("Test runs cannot be imported into the experiment archive")
     if mode not in {"SIMULATION", "HARDWARE"}:
         mode = "LEGACY_UNKNOWN"
-    staging = archive.path(f"legacy-imports/{identifier}.originals")
-    staging.mkdir(parents=True, exist_ok=True)
-    for name, checksum in checksums.items():
-        target = staging / name
-        if target.exists():
-            if digest(target) != checksum:
-                raise OSError(f"Incomplete original copy in {target}")
-        else:
-            tmp = staging / f".{name}.{uuid4().hex}.part"
-            copy_verified(source / name, tmp, checksum, check=check)
-            publish(tmp, target)
-    initial = None
-    latest = None
-    count = 0
-    for path in files:
-        for stamp, _ in legacy_rows(staging / path.name, mode, timezone):
-            initial = min(initial, stamp) if initial else stamp
-            latest = max(latest, stamp) if latest else stamp
-            count += 1
-            if count % 4096 == 0:
-                check()
-    if initial is None:
-        raise ValueError("No legacy data rows")
-    # Import runs outside acquisition and takes the writer lease.
+    # Import takes the writer lease. A retry resumes from the verified sequence prefix.
     with writer_lock(archive.root):
-        metadata["legacy_fingerprint"] = fingerprint
+        run_id = (json.loads(marker.read_text(encoding="utf-8"))["run_id"] if marker.exists()
+                  else str(uuid5(NAMESPACE_URL, f"thermolab-legacy-run-{fingerprint}")))
+        archive.recover()
         try:
-            project = archive.get("projects", project_id)
+            run = archive.get("runs", run_id)
         except KeyError:
-            if project_id != DEFAULT_PROJECT:
-                raise
-            project = archive.project("標準プロジェクト", identifier=project_id)
-        run = archive.start_run(project["id"], metadata.get("name", source.name), mode, initial, metadata=metadata)
-        atomic_json(archive.path(f"legacy-imports/{identifier}.json"), {"run_id": run["id"]})
-        config = archive.config(run, initial, metadata.get("calculation_settings") or {"legacy_configuration": "unknown"})
-        condition = archive.condition(run, initial, {"name": "旧記録"})
+            run = None
+        if run and run["status"] == "closed":
+            return run
+        zone = str(timezone) if timezone else None
+        if run and run["metadata"].get("legacy_naive_timezone") != zone:
+            raise ValueError("Use the original timezone to resume the interrupted import")
+        staging = archive.path(f"legacy-imports/{identifier}.originals")
+        existing = archive.path(archive.run_path(run) / "legacy-original") if run else None
+        originals = existing if existing and existing.is_dir() else staging
+        originals.mkdir(parents=True, exist_ok=True)
+        for name, checksum in checksums.items():
+            target = originals / name
+            if target.exists():
+                if digest(target) != checksum:
+                    raise OSError(f"Archived copy checksum differs for {name}")
+            else:
+                tmp = originals / f".{name}.{uuid4().hex}.part"
+                try:
+                    copy_verified(source / name, tmp, checksum, check=check)
+                    publish(tmp, target)
+                finally:
+                    tmp.unlink(missing_ok=True)
+        initial = latest = None
+        count = 0
+        for path in files:
+            for stamp, _ in legacy_rows(originals / path.name, mode, timezone):
+                initial = min(initial, stamp) if initial else stamp
+                latest = max(latest, stamp) if latest else stamp
+                count += 1
+                if count % 4096 == 0:
+                    check()
+        if initial is None:
+            raise ValueError("No legacy data rows")
+        if run is None:
+            metadata.update(legacy_fingerprint=fingerprint, legacy_naive_timezone=zone)
+            try:
+                project = archive.get("projects", project_id)
+            except KeyError:
+                if project_id != DEFAULT_PROJECT:
+                    raise
+                project = archive.project("標準プロジェクト", identifier=project_id)
+            run = archive.start_run(project["id"], metadata.get("name", source.name), mode, initial,
+                                    metadata=metadata, identifier=run_id)
+            atomic_json(marker, {"run_id": run_id})
+        configs = archive.list("configs", run_id=run_id)
+        config = configs[0] if configs else archive.config(
+            run, initial, metadata.get("calculation_settings") or {"legacy_configuration": "unknown"},
+        )
+        conditions = archive.list("conditions", run_id=run_id)
+        condition = conditions[0] if conditions else archive.condition(run, initial, {"name": "旧記録"})
         destination = archive.path(archive.run_path(run) / "legacy-original")
-        sync_directory(staging)
-        publish(staging, destination)
+        if originals != destination:
+            sync_directory(originals)
+            publish(originals, destination)
+        components = archive.list("segments", run_id=run_id)
+        if any(item["status"] not in {"verified", "empty"} for item in components):
+            raise OSError("Recover incomplete legacy sections before continuing the import")
+        archived_rows = sum(item.get("rows", 0) for item in components if item["status"] == "verified")
+        if archived_rows:
+            outputs = [str(archive.path(item["parquet"])) for item in components if item["status"] == "verified"]
+            with analytics() as connection:
+                first, last = connection.execute("SELECT min(sequence), max(sequence) FROM read_parquet(?)",
+                                                 [outputs]).fetchone()
+            if first != 1 or last != archived_rows or last > count:
+                raise OSError("Legacy import sequence prefix failed verification")
         rotation = Rotation()
         sequence = 0
         for path in files:
             segment = None
             try:
                 for stamp, row in legacy_rows(destination / path.name, mode, timezone):
+                    sequence += 1
                     if sequence % 4096 == 0:
                         check()
+                    if sequence <= archived_rows:
+                        continue
                     if segment is None or segment.rotated(stamp, rotation):
                         if segment is not None:
                             archive.seal(segment.pending())
                         segment = Segment(archive, run, row["kind"], stamp)
-                    sequence += 1
                     segment.append({
                         "project_id": run["project_id"], "condition_id": condition["id"],
                         "run_id": run["id"], "config_id": config["id"],
@@ -283,6 +323,14 @@ def import_legacy(archive, source, project_id=DEFAULT_PROJECT, *, timezone=None,
         end = latest
         archive.save("conditions", {**condition, "end": end})
         return archive.finish_run(run, end)
+
+
+def result_file(item):
+    path = item.get("path")
+    expected = item.get("settings", {}).get("sha256")
+    if path and expected and Path(path).parts and Path(path).parts[0] == "projects":
+        return path, expected
+    return None
 
 
 def mirror_sealed(archive, directory, *, check=lambda: None, progress=lambda done, total: None):
@@ -349,6 +397,24 @@ def mirror_sealed(archive, directory, *, check=lambda: None, progress=lambda don
                     finally:
                         temporary.unlink(missing_ok=True)
                 progress(index, len(segments))
+            for result in rows["results"]:
+                artifact = result_file(result)
+                if not artifact:
+                    continue
+                relative, expected = artifact
+                source = archive.path(relative)
+                output = target / relative
+                signature = [expected, source.stat().st_size]
+                mirrored_files[relative] = signature
+                if previous_files.get(relative) == signature and output.is_file():
+                    if output.stat().st_size == signature[1]:
+                        continue
+                temporary = output.with_name(f".{output.name}.{uuid4().hex}.partial")
+                try:
+                    copy_verified(source, temporary, expected, check=check)
+                    publish(temporary, output)
+                finally:
+                    temporary.unlink(missing_ok=True)
             check()
             catalog_name = f"catalog-{uuid4().hex}.sqlite"
             copy_verified(snapshot.database, target / catalog_name, check=check)
