@@ -677,6 +677,7 @@
   "trend_events": "イベント",
   "trend_event_mark": "ユーザーマークを追加",
   "trend_event_note": "メモ",
+  "trend_mark_not_recording": "イベントは記録中のみ保存されます",
   "trend_event_clear": "イベントを消去",
   "trend_event_details": "イベント詳細",
   "trend_event_manual": "手動マーク",

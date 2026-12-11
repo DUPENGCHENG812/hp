@@ -1,4 +1,4 @@
-﻿from dataclasses import asdict, replace
+from dataclasses import asdict, replace
 import json
 from datetime import UTC, datetime, timedelta
 from importlib.resources import files
@@ -202,6 +202,7 @@ class MainWindow(QMainWindow):
                                          preference_path=self.paths.dashboard)
         self.secondary_trend.buffer = self.trend.buffer
         self.secondary_trend.events = self.trend.events
+        self.trend.user_marked.connect(self.persist_user_mark)
         self.trend.link(self.secondary_trend)
         self._event_state = {}
         self.experiment = ExperimentPage(
@@ -1316,6 +1317,19 @@ class MainWindow(QMainWindow):
                 self.recorder.stop()
         except OSError as exc:
             self.report_recording_failure(exc)
+
+    def persist_user_mark(self, note: str) -> None:
+        """Attach a manual trend marker to the running archive run when possible."""
+        try:
+            if self.engine:
+                saved = self.engine.invoke("mark_event", note)
+            else:
+                saved = self.recorder.add_mark(note)
+            if not saved:
+                self.trend.message.setText(self.tr_key("trend_mark_not_recording"))
+                self.trend.message.show()
+        except (OSError, ValueError):
+            logging.getLogger(__name__).exception("Manual event could not be archived")
 
     def start_home_recording(self) -> None:
         if not self.experiment.can_start() or self.recorder.state != "idle":

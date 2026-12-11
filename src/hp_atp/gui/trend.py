@@ -270,6 +270,7 @@ class TrendChart(pg.GraphicsLayoutWidget):
 class TrendPage(QWidget):
     redraw_requested = Signal()
     maximize_requested = Signal()
+    user_marked = Signal(str)
     redraw_interval_s = 0.25
 
     def __init__(self, tr, variables, capacity=7201, *, initial=("high", "low"), compact=False, title="trend",
@@ -582,6 +583,7 @@ class TrendPage(QWidget):
         note, accepted = QInputDialog.getText(self, self.tr("trend_event_mark"), self.tr("trend_event_note"))
         if accepted and note.strip():
             self.record_event("user", note.strip(), detail=self.tr("trend_event_manual"))
+            self.user_marked.emit(note.strip())
 
     def show_event(self, event):
         stamp = datetime.fromtimestamp(event.timestamp).astimezone().strftime("%Y-%m-%d %H:%M:%S")

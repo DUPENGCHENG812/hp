@@ -677,6 +677,7 @@
   "trend_events": "事件",
   "trend_event_mark": "添加手动标记",
   "trend_event_note": "备注",
+  "trend_mark_not_recording": "仅在记录中保存事件",
   "trend_event_clear": "清除事件",
   "trend_event_details": "事件详情",
   "trend_event_manual": "手动标记",

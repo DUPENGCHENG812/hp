@@ -3,6 +3,7 @@
 import argparse
 import os
 from dataclasses import replace
+from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
@@ -91,7 +92,9 @@ def run(args):
             engine.invoke("archive_options", DEFAULT_PROJECT, Rotation(seconds=3600))
             engine.invoke("recorder_start", {"name": "Phase 3 履歴検証", "conditions": "昇温試験"}, origin="SIMULATION")
             wait(app, lambda: bool(engine.snapshot["record"]["archive_run"]), 30)
-            pump(app, 5)
+            pump(app, 3)
+            assert engine.invoke("mark_event", "手動マーク検証")
+            pump(app, 2)
             engine.invoke("recorder_stop")
             wait(app, lambda: not engine.snapshot["record"]["finalizing"], 60)
             window.nav.setCurrentRow(window.pages["experiment"])
@@ -103,6 +106,11 @@ def run(args):
             page.runs.selectRow(0)
             page.read_run()
             wait(app, lambda: not page.work, 20)
+            from hp_atp.storage.archive import Archive
+            archive = Archive(page.root)
+            run = archive.list("runs")[0]
+            start = datetime.fromisoformat(run["start"]) + timedelta(seconds=1)
+            archive.interval(run, start, start + timedelta(seconds=2), "manual", {"notes": "acceptance"})
             capture(window, args.output, "history-list", meta, (1920, 1080))
             page.time_limited.setChecked(True)
             page.start.setDateTime(QDateTime.currentDateTime().addSecs(-30))
@@ -124,6 +132,10 @@ def run(args):
             high_key = next(key for key in page.history_trend.curves if key.endswith(":high"))
             high_values = page.history_trend.buffer.series[high_key].values[:len(page.history_trend.buffer.series[high_key])]
             assert 1e6 < float(high_values[-1]) < 1e7, high_values[-1]
+            events = page.history_trend.events.events()
+            labels = {event.label for event in events}
+            assert {"start", "stop", "manual"}.issubset(labels), labels
+            assert sum(event.category == "stability" for event in events) >= 2
             page.history_trend.draw()
             pump(app, 0.5)
             capture(window, args.output, "history-trend", meta, (1920, 1080))

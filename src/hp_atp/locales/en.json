@@ -677,6 +677,7 @@
   "trend_events": "Events",
   "trend_event_mark": "Add user marker",
   "trend_event_note": "Note",
+  "trend_mark_not_recording": "Markers are archived only while recording",
   "trend_event_clear": "Clear events",
   "trend_event_details": "Event details",
   "trend_event_manual": "Manual marker",

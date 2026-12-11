@@ -303,6 +303,10 @@ class ExperimentRuntime:
             else:
                 self.logger.end_recording()
 
+    def mark_event(self, note):
+        """Persist an operator marker from the GUI thread through the runtime owner."""
+        return self.recorder.add_mark(note)
+
     def recorder_stop(self):
         self.drain_archive_logger()
         if self.recorder.archive and self.mode.mode == RunMode.HARDWARE:

@@ -187,6 +187,8 @@ def edit_values(parent, title, labels, values=None):
 
 PRESSURE_ROLES = {"high", "low", "suction", "discharge", "eev_in", "hx_out"}
 DELTA_ROLES = {"sh", "sc", "approach", "superheat", "subcool"}
+EVENT_CATEGORY = {"start": "run", "stop": "run", "pause": "run", "resume": "run", "manual": "user",
+                  "condition_change": "control", "configuration_change": "control"}
 
 
 def history_display(channel, unit):
@@ -687,10 +689,19 @@ class ArchivePage(QWidget):
         bucket = max(1, int(width * 1000 / 1000))
 
         def query(token):
+            archive = Archive(self.root)
             with token.database() as db:
-                return trend_query(db, Archive(self.root), selection, bucket).fetchall()
+                rows = trend_query(db, archive, selection, bucket).fetchall()
+                event_selection = replace(selection, kinds=("events",), measurements=())
+                events = raw_query(db, archive, event_selection,
+                                   ("run_id", "measurement_id", "observed_at", "reason")).fetchall()
+            intervals = [item for item in archive.list("intervals")
+                         if item["run_id"] in selection.run_ids
+                         and item["start"] < selection.end and item["end"] > selection.start]
+            return rows, events, intervals
 
-        def render(rows):
+        def render(result):
+            rows, events, intervals = result
             groups = history_series(rows)
             while self.history_layout.count():
                 item = self.history_layout.takeAt(0)
@@ -726,7 +737,16 @@ class ArchivePage(QWidget):
                     previous = stamp
             self.history_trend = trend
             self.history_layout.addWidget(trend)
+            for run, name, stamp, reason in events:
+                trend.events.add(datetime.fromisoformat(portable(stamp)).timestamp(),
+                                 EVENT_CATEGORY.get(name, "control"), name, reason or "")
+            for interval in intervals:
+                start = datetime.fromisoformat(portable(interval["start"])).timestamp()
+                end = datetime.fromisoformat(portable(interval["end"])).timestamp()
+                trend.events.add(start, "stability", "定常区間 開始", interval.get("method", ""))
+                trend.events.add(end, "stability", "定常区間 終了", "")
             trend.set_channels(tuple(variables))
+            trend.graph.event_signature = None
             trend.draw()
             self.output.setCurrentIndex(1)
             self.message.setText(f"{len(rows):,} 点 · バケット内の極値を表示")

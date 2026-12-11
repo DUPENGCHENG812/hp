@@ -159,6 +159,13 @@ class Recorder:
         if self.archive:
             self.archive.writer.submit(action, self.utcnow(), data)
 
+    def add_mark(self, note):
+        """Persist a manual operator mark inside the current archive run."""
+        if self.archive is None or self.state not in ("recording", "paused"):
+            return False
+        self.archive_action("rows", [event("manual", {"note": str(note)})])
+        return True
+
     def archive_capture(self, session, frame, monitor, control, now, **kwargs):
         if self.archive:
             self.archive.writer.check()

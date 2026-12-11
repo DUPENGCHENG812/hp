@@ -78,3 +78,5 @@
 - **真实历史截图**：`phase3-history-list`、`phase3-history-trend`、`phase3-history-search` 使用上述脚本从真实归档生成，不再用空白计划页代替。
 - **未完成**：历史测定项目的名称搜索/分组/多选细化；Phase 3H 容量与版本页优化；16–128 测点性能验收；Windows 综合构建。
 - **历史准确性**：历史趋势保留 NaN 与无效行断点，按每通道中位采样间隔插入缺测断点；查询无数据时清空旧趋势并回到检索页。归档 SI 值按物理量转换：高压/低压 Pa→MPa(a)，绝对温度 K→°C，SH/SC/Approach 保持 K 温差；时间轴按跨度选择秒/分钟/日期格式并去重刻度。`phase3-history-acceptance.py` 现验证曲线数量、通道、单位、数值范围及无效断点。
+- **历史事件与手动标记**：历史趋势读取归档 `events` 行与 `intervals` 定常区间，绘制运行启停、手动标记、条件/配置变更及定常起止标记；手动标记通过 `Recorder.add_mark` 写入现有 rows 队列的 events 行，自动带 Run/Condition/ConfigVersion，不新建存储。
+- **验收脚本**：`phase3-history-acceptance.py` 现在同时断言 start/stop/manual 事件与至少两个定常区间标记进入历史趋势。
