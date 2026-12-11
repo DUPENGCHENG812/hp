@@ -1,7 +1,7 @@
 """Compact P-h view for configured state points or the built-in cycle."""
 
 import pyqtgraph as pg
-from PySide6.QtWidgets import QLabel, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
 from hp_atp.gui import theme
 from hp_atp.thermodynamics.cycle import POINTS
@@ -31,7 +31,26 @@ class CircuitPH(QWidget):
         layout.addWidget(self.chart, 1)
         self.message = QLabel(tr("analysis_no_points"))
         self.message.setWordWrap(True)
-        layout.addWidget(self.message)
+        self.expanded = False
+        self.available = False
+        self.toggle = QPushButton(tr("analysis_expand"))
+        self.toggle.setObjectName("monitorButton")
+        self.toggle.clicked.connect(self.toggle_collapsed)
+        footer = QHBoxLayout()
+        footer.addWidget(self.message, 1)
+        footer.addWidget(self.toggle)
+        layout.addLayout(footer)
+        self.set_collapsed(True)
+
+    def set_collapsed(self, collapsed):
+        self.chart.setVisible(not collapsed)
+        self.message.setVisible(True)
+        self.toggle.setVisible(not self.available)
+        self.toggle.setText(self.tr("analysis_collapse" if self.expanded else "analysis_expand"))
+
+    def toggle_collapsed(self):
+        self.expanded = not self.expanded
+        self.set_collapsed(not self.available and not self.expanded)
 
     def update_cycle(self, result, diagram, version):
         points = result.points if result else {}
@@ -68,3 +87,5 @@ class CircuitPH(QWidget):
         self.message.setText(self.tr("analysis_no_points") if not series else (
             self.tr("startup_refprop_missing") if not version else f"{sum(item is not None for _, item in series)} / {len(series)} · REFPROP {version}"
         ))
+        self.available = bool(version)
+        self.set_collapsed(not self.available and not self.expanded)

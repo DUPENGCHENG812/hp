@@ -10,6 +10,8 @@
   "analysis_no_metrics": "Choose this circuit’s sensors or formulas under Customize key metrics.",
   "analysis_ph": "P-h diagram",
   "analysis_no_points": "Add P-h state points in circuit analysis settings.",
+  "analysis_expand": "Expand",
+  "analysis_collapse": "Collapse",
   "analysis_logger_live": "Logger read-only monitoring",
   "analysis_variable": "State point ID",
   "analysis_formula_invalid": "Enter a valid arithmetic expression.",

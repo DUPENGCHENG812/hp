@@ -10,6 +10,8 @@
   "analysis_no_metrics": "「主要指標をカスタマイズ」で、回路のセンサーまたは計算式を選びます。",
   "analysis_ph": "P-h 線図",
   "analysis_no_points": "回路の演算設定で P-h 状態点を追加してください。",
+  "analysis_expand": "展開する",
+  "analysis_collapse": "折りたたむ",
   "analysis_logger_live": "ロガー読取モニター",
   "analysis_variable": "状態点 ID",
   "analysis_formula_invalid": "有効な計算式を入力してください。",

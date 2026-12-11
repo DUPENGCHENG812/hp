@@ -10,6 +10,8 @@
   "analysis_no_metrics": "从「定制主要指标」选择当前回路的测点或公式。",
   "analysis_ph": "P-h 图",
   "analysis_no_points": "请在回路演算设置中添加 P-h 状态点。",
+  "analysis_expand": "展开",
+  "analysis_collapse": "收起",
   "analysis_logger_live": "Logger 只读监控",
   "analysis_variable": "状态点代号",
   "analysis_formula_invalid": "请输入有效的数学公式。",
