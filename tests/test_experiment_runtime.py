@@ -301,3 +301,51 @@ def test_control_requests_bypass_full_ordinary_queue():
     finally:
         release.set()
         engine.close()
+
+
+def test_slow_parquet_seal_does_not_delay_background_protection(tmp_path, monkeypatch):
+    from threading import Event
+
+    from hp_atp.storage.archive import Archive
+
+    entered, release = Event(), Event()
+    seal = Archive.seal
+
+    def stalled(self, *args, **kwargs):
+        entered.set()
+        assert release.wait(4)
+        return seal(self, *args, **kwargs)
+
+    monkeypatch.setattr(Archive, "seal", stalled)
+    app = QApplication.instance() or QApplication([])
+    config = replace(SimulationConfig.load(), sample_ms=100)
+    settings = replace(ConfigManager.defaults(), data_directory=str(tmp_path / "records"))
+    window = MainWindow(settings, SimulationSession(MockClient(config)), tmp_path / "refprop.json", background=True)
+    engine = window.engine
+    try:
+        window.toggle_simulation()
+        engine.invoke("control_action", "start", "manual")
+        engine.invoke("recorder_start", {"name": "slow synthetic storage"}, origin="SIMULATION")
+        engine.invoke("setpoint", "compressor", 30.)
+        initial = engine.snapshot["sequence"]
+        deadline = monotonic() + 2
+        while engine.snapshot["sequence"] <= initial and monotonic() < deadline:
+            sleep(.01)
+        engine.invoke("recorder_stop")
+        assert entered.wait(2)
+        assert engine.snapshot["record"]["finalizing"]
+        at = monotonic()
+        engine.invoke("inject", "high")
+        while engine.snapshot["session"]["alarm"] != "high" and monotonic() - at < .5:
+            sleep(.002)
+        delay = (monotonic() - at) * 1000
+        assert engine.snapshot["session"]["alarm"] == "high"
+        assert delay < 500
+        assert not engine.snapshot["session"]["queued"]
+        assert engine.snapshot["record"]["finalizing"]
+        print(f"Blocked Parquet seal, high pressure stopped in {delay:.2f} ms")
+    finally:
+        release.set()
+        window.close()
+        app.processEvents()
+    assert not engine._thread.is_alive()
