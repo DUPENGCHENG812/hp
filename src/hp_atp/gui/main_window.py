@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 from importlib.resources import files
 from math import isfinite
 import logging
+import os
 from pathlib import Path
 from uuid import uuid4
 
@@ -30,7 +31,7 @@ from hp_atp.core.control_inputs import control_values
 from hp_atp.core.control_runtime import advance_controller
 from hp_atp.core.diagnostics import Diagnostics
 from hp_atp.gui.diagnostics import DiagnosticsPanel
-from hp_atp.core.paths import RuntimePaths
+from hp_atp.core.paths import RuntimePaths, installed_user_root
 from hp_atp.communication.mock_client import MockClient
 from hp_atp.gui.automatic_settings import AutomaticSettingsDialog
 from hp_atp.core.protection import REQUIRED_UNITS, circuit_protection, execute_protection_stop
@@ -333,6 +334,9 @@ class MainWindow(QMainWindow):
         model.recording_apparatus = self.archive_page.preferences.apparatus
         model.recording_build = build_identity()
         model.recording_circuit = asdict(self.active_circuit) if self.active_circuit else None
+        if os.environ.get("THERMOLAB_SESSION"):
+            model.maintenance_marker = installed_user_root() / "hardware-observed.json"
+            model.hardware_observed = model.maintenance_marker.exists()
         model.test_path = self.paths.settings.with_name("protection-test.jsonl")
         model.configure(self.measurements.view(), self.monitor_catalog())
         self.engine = RuntimeThread(model, session.config.sample_ms / 1000)

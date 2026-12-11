@@ -52,3 +52,24 @@ def import_runtime(source, destination):
     finally:
         if staging.exists():
             shutil.rmtree(staging)
+
+
+
+def check_user_schema(root, build):
+    """Inspect the installed settings and catalog without creating either."""
+    runtime = root / "runtime"
+    settings_file = runtime / "settings.json"
+    settings = ConfigManager(settings_file).load()
+    if settings.schema_version != build["config_schema"]:
+        raise ValueError("Installed settings schema is incompatible")
+    archive_preferences = runtime / "archive.json"
+    if archive_preferences.exists():
+        archive_root = Path(json.loads(archive_preferences.read_text(encoding="utf-8"))["root"]).expanduser()
+    else:
+        archive_root = Path(settings.data_directory) / "ThermoLab_Data"
+    catalog = (root / archive_root / "catalog.sqlite").resolve()
+    if catalog.exists():
+        with closing(sqlite3.connect(catalog.as_uri() + "?mode=ro", uri=True)) as database:
+            schema = database.execute("PRAGMA user_version").fetchone()[0]
+        if schema != build["data_schema"]:
+            raise ValueError("Installed archive catalog schema is incompatible")

@@ -8,8 +8,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
+from hp_atp.core.paths import installed_user_root
 from hp_atp.deployment.install import Installation, read_json
 from hp_atp.deployment.package import version_id
+from hp_atp.deployment.user_files import check_user_schema
 
 
 def health_check(directory):
@@ -31,6 +33,7 @@ def run(root, args):
     while True:
         current = state["current"]
         if not installation.available(current):
+            check_user_schema(installed_user_root(), state["current"])
             installation.rollback(state, health_check, automatic=True)
             state = installation.state()
             current = state["current"]
@@ -44,6 +47,7 @@ def run(root, args):
                                     env=env, check=False)
             startup_failed = result.returncode == 72 or (result.returncode and not args and not ready.is_file())
         if startup_failed and state["previous"]:
+            check_user_schema(installed_user_root(), state["current"])
             installation.rollback(state, health_check, automatic=True)
             state = installation.state()
             env.pop("THERMOLAB_READY", None)
@@ -56,6 +60,10 @@ def run(root, args):
             request = read_json(installation.request)
             if request["token"] != token or request["current"] != version_id(current):
                 raise ValueError("Stale maintenance request")
+            user_root = installed_user_root()
+            if (user_root / "hardware-observed.json").exists():
+                raise ValueError("実機の安全状態を確認できません。")
+            check_user_schema(user_root, current)
             if request["action"] == "update":
                 installation.update(state, Path(request["package"]), health_check)
             elif request["action"] == "rollback":

@@ -12,6 +12,7 @@ from hp_atp.acquisition.runtime import simulation_frame
 from hp_atp.acquisition.stability import StabilityMonitor
 from hp_atp.communication.devices import DeviceSnapshot, LinkState
 from hp_atp.core.automatic_control import AutomaticControl, Feedback
+from hp_atp.core.config_manager import write_json
 from hp_atp.core.control_inputs import control_values
 from hp_atp.core.control_runtime import advance_controller
 from hp_atp.core.protection import REQUIRED_UNITS, effective_limits, circuit_protection, execute_protection_stop
@@ -38,6 +39,7 @@ class ExperimentRuntime:
         self.mode = RunModeManager()
         self.previous_mode = RunMode.SIMULATION
         self.hardware_observed = False
+        self.maintenance_marker = None
         self.control_mode = "manual"
         self.automatic = self.test_automatic = None
         self.test = self.test_id = None
@@ -89,7 +91,10 @@ class ExperimentRuntime:
         mode = RunMode(mode)
         if mode == self.mode.mode:
             return
-        self.hardware_observed |= mode == RunMode.HARDWARE
+        if mode == RunMode.HARDWARE:
+            if self.maintenance_marker is not None:
+                write_json(self.maintenance_marker, {"hardware_observed": True})
+            self.hardware_observed = True
         self.previous_mode = self.mode.mode
         self.mode.switch(mode, stop_recording=self.recorder_stop,
                          disconnect=self.disconnect, clear=self.clear)

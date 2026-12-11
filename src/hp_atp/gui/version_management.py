@@ -90,6 +90,10 @@ class VersionManagement(QWidget):
         self.refresh()
 
     def admission(self, reserve=False):
+        application_root = self.installation.root.resolve()
+        for path in (self.config, self.data, self.window.archive_page.root):
+            if path.resolve().is_relative_to(application_root):
+                raise ValueError("設定とデータをインストール先の外に保存してください。")
         if self.window.logger_debug or self.window.test_dialog or self.window.archive_page.work:
             raise ValueError("診断またはデータ処理が完了していません。")
         engine = self.window.engine
