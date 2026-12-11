@@ -27,3 +27,10 @@ class RuntimePaths:
             plans=base / "experiment-plans.sqlite3",
             dashboard=base / "dashboard.ini",
         )
+
+
+def installed_user_root() -> Path:
+    """Keep the installed location used by earlier ThermLab releases."""
+    import os
+
+    return Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "ThermLab"

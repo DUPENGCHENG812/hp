@@ -8,6 +8,8 @@ import sys
 from pathlib import Path
 
 from hp_atp import APP_NAME
+from hp_atp.core.build_info import build_identity
+from hp_atp.core.paths import installed_user_root
 from hp_atp.core.config_manager import ConfigError, ConfigManager, backup_invalid_file
 from hp_atp.core.log_manager import create_log_handler
 from hp_atp.core.state_machine import StateMachine
@@ -43,10 +45,11 @@ def _offer_config_reset(path: Path, error: Exception) -> bool:
 def main() -> int:
     if getattr(sys, "frozen", False) and os.name == "nt":
         # Resolve relative runtime paths against the user's release data directory.
-        user_data = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "ThermLab"
+        user_data = installed_user_root()
         user_data.mkdir(parents=True, exist_ok=True)
         os.chdir(user_data)
-    parser = argparse.ArgumentParser(description="HP-ATP v0.1")
+    version = build_identity()["software_version"]
+    parser = argparse.ArgumentParser(description=f"HP-ATP {version}")
     parser.add_argument("--config", type=Path, default=Path("runtime/settings.json"))
     parser.add_argument("--check", action="store_true", help="Run the headless startup check")
     parser.add_argument("--smoke-test", action="store_true", help="Open the dashboard briefly and verify GUI startup")
@@ -78,7 +81,7 @@ def main() -> int:
     logger.setLevel(settings.logging.level_number)
     logger.addHandler(handler)
     try:
-        logger.info("HP-ATP v0.1 startup")
+        logger.info("HP-ATP %s startup", version)
         if args.archive_smoke_test:
             from hp_atp.storage.archive_smoke import check_archive
             check_archive()
@@ -86,7 +89,7 @@ def main() -> int:
             return 0
         config = None if args.logger_debug and not args.check else SimulationConfig.load(args.simulation_config)
         if args.check:
-            print(f"HP-ATP v0.1 | {settings.mode} | {StateMachine().state}")
+            print(f"HP-ATP {version} | {settings.mode} | {StateMachine().state}")
             return 0
         from PySide6.QtCore import QLibraryInfo, QLocale, QTimer, QTranslator
         from PySide6.QtGui import QIcon, QPixmap

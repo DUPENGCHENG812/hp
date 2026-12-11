@@ -14,9 +14,11 @@ def build_identity():
     except PackageNotFoundError:
         software = "source"
     commit = None
+    stamp = {}
     try:
         commit = files("hp_atp").joinpath("defaults/build-revision.json").read_text(encoding="utf-8")
-        commit = json.loads(commit)["commit"]
+        stamp = json.loads(commit)
+        commit = stamp.get("git_commit", stamp.get("commit"))
     except (OSError, ValueError, KeyError, TypeError):
         checkout = Path(__file__).resolve().parents[3]
         if (checkout / ".git").exists():
@@ -25,5 +27,5 @@ def build_identity():
                                         text=True, check=True, timeout=1).stdout.strip()
             except (OSError, subprocess.SubprocessError):
                 pass
-    return {"software_version": software,
+    return {**stamp, "software_version": stamp.get("software_version", software),
             "git_commit": commit if isinstance(commit, str) and re.fullmatch("[0-9a-f]{40}", commit) else None}
