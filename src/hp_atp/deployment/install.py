@@ -13,6 +13,11 @@ def read_json(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def history_entry(action, build=None, detail=""):
+    return {"at": datetime.now(UTC).isoformat(), "action": action,
+            "version": build["software_version"] if build else None, "detail": detail}
+
+
 class Installation:
     def __init__(self, root: Path):
         self.root = root
@@ -30,11 +35,14 @@ class Installation:
         try:
             previous = read_json(self.pointer)
         except FileNotFoundError:
-            return {"factory": factory, "current": self.factory, "previous": None, "history": []}
+            event = history_entry("full install", self.factory)
+            event["at"] = self.factory.get("built_at", "")
+            return {"factory": factory, "current": self.factory, "previous": None, "history": [event]}
         if previous["factory"] != factory:
             old = previous["current"]
             rollback = old if compatible(self.factory, old) and self.available(old) else None
-            return {"factory": factory, "current": self.factory, "previous": rollback, "history": previous["history"]}
+            return {"factory": factory, "current": self.factory, "previous": rollback,
+                    "history": [*previous["history"], history_entry("full install", self.factory)]}
         if version_id(previous["current"]) == factory:
             previous["current"] = self.factory
         return previous
@@ -51,15 +59,10 @@ class Installation:
         return read_json(path) if path.is_file() else None
 
     def record(self, state, action, target=None, detail=""):
-        history = state["history"] + [{
-            "at": datetime.now(UTC).isoformat(),
-            "action": action,
-            "version": target["software_version"] if target else None,
-            "detail": detail,
-        }]
-        new_state = {**state, "history": history}
+        new_state = {**state, "history": [*state["history"], history_entry(action, target, detail)]}
         if target:
-            new_state.update(current=target, previous=state["current"])
+            previous = None if action == "startup recovery" else state["current"]
+            new_state.update(current=target, previous=previous)
         write_json(self.pointer, new_state)
 
     def save_selection(self, state):

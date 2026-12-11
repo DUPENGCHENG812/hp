@@ -38,7 +38,8 @@ class VersionManagement(QWidget):
                 if history:
                     last = history[-1]
                     labels = {"failed": "更新処理に失敗しました", "update": "更新が完了しました",
-                              "rollback": "以前のバージョンに戻しました", "startup recovery": "起動に失敗したため復元しました"}
+                              "rollback": "以前のバージョンに戻しました", "startup recovery": "起動に失敗したため復元しました",
+                              "full install": "フルインストール"}
                     message = labels.get(last["action"], last["action"])
                     self.message.setText(f"{message} · {last['version'] or last['detail']}")
             except PACKAGE_ERRORS as error:
@@ -130,7 +131,7 @@ class VersionManagement(QWidget):
             finally:
                 self.verification = None
         verifying = self.verification is not None
-        ready, previous = False, None
+        ready, update_ready, previous = False, False, None
         self.updated.setText("—")
         try:
             if not self.installation:
@@ -138,18 +139,19 @@ class VersionManagement(QWidget):
             state = self.installation.state()
             if state["previous"]:
                 previous = self.installation.rollback_target(state)
-            history = [event for event in state["history"] if event["action"] in ("update", "rollback", "startup recovery")]
+            history = [event for event in state["history"] if event["action"] in ("update", "rollback", "startup recovery", "full install")]
             if history:
-                self.updated.setText(history[-1]["at"])
+                self.updated.setText(history[-1]["at"] or "—")
             self.admission()
             ready = True
-            self.status.setText("更新可能")
+            update_ready = self.installation.publisher() is not None
+            self.status.setText("更新可能" if update_ready else "信頼済み発行者が未設定です。フルインストーラーを使用してください。")
         except PACKAGE_ERRORS as error:
             self.status.setText(str(error))
         self.previous.setText(previous["software_version"] if previous else "—")
         self.choose.setEnabled(self.installation is not None and not verifying)
         self.verify.setEnabled(self.installation is not None and self.package is not None and not verifying)
-        self.update.setEnabled(ready and self.checked is not None)
+        self.update.setEnabled(update_ready and self.checked is not None)
         self.rollback.setEnabled(ready and previous is not None and not verifying)
 
     def backup(self):

@@ -116,6 +116,10 @@ def test_stage_failure_retry_and_rollback(tmp_path, signer):
         installation.rollback({**installation.state(), "previous": {**BASE, "data_schema": 3}}, lambda _: True)
     installation.rollback(installation.state(), lambda _: True)
     assert installation.state()["current"] == BASE
+    installation.update(installation.state(), update, lambda _: True)
+    installation.rollback(installation.state(), lambda _: True, automatic=True)
+    assert installation.state()["current"] == BASE
+    assert installation.state()["previous"] is None
     check_user_schema(tmp_path, BASE)
     with pytest.raises(ValueError, match="catalog schema"):
         check_user_schema(tmp_path, {**BASE, "data_schema": 2})
