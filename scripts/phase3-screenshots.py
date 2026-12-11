@@ -58,7 +58,9 @@ def annotate(pixmap, *, version, commit, width, height, dpi, view):
     metrics = metric_painter.fontMetrics()
     metric_painter.end()
     bar_height = metrics.height() + 10
-    output = QPixmap(pixmap.width(), pixmap.height() + bar_height)
+    dpr = pixmap.devicePixelRatioF() or 1.0
+    output = QPixmap(pixmap.width(), pixmap.height() + int(bar_height * dpr))
+    output.setDevicePixelRatio(dpr)
     output.fill(QColor(15, 23, 42))
     painter = QPainter(output)
     painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
@@ -66,7 +68,7 @@ def annotate(pixmap, *, version, commit, width, height, dpi, view):
     painter.setFont(font)
     painter.setPen(QColor("#FFFFFF"))
     bar = f"ThermoLab {version} · {commit[:8]} · {width}x{height} · DPI {dpi}% · SIMULATION · {view}"
-    painter.drawText(6, pixmap.height() + metrics.ascent() + 5, bar)
+    painter.drawText(6, pixmap.height() / dpr + metrics.ascent() + 5, bar)
     painter.end()
     return output
 
