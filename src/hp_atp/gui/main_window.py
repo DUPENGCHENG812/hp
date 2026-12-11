@@ -1526,6 +1526,33 @@ class MainWindow(QMainWindow):
             self.diagnostics.measure("measurements_gui", self.home.update_circuit_metrics,
                                      *display[:4], self.circuit_readings, present=present)
 
+    def update_protection_panel(self, statuses, level, connected):
+        grid = self.home.protection_grid
+        limits = self.session.safety.thresholds
+        stops = limits["stop"]
+
+        def current(role, scale, offset, digits):
+            sample = self.home.indicator_data.get(role)
+            value = sample.value if sample is not None else None
+            return f"{value * scale + offset:.{digits}f}" if isinstance(value, (int, float)) else "—"
+
+        grid.set("high", f"{current('role:high', 1e-6, 0, 2)} / {stops['high'] / 1e6:.2f} MPa(a)")
+        grid.set("low", f"{current('role:low', 1e-6, 0, 2)} / {stops['low'] / 1e6:.2f} MPa(a)")
+        grid.set("discharge", f"{current('role:discharge', 1, -273.15, 1)} / "
+                               f"{stops['discharge'] - 273.15:.1f} °C")
+        grid.set("level", self.tr_key(f"monitor_protection_{level}"),
+                 {"stop": "danger", "limit": "warning", "warning": "warning"}.get(level, "success"))
+        reason = self.control_status.get("reason") or self.session.alarm
+        grid.set("reason", self.tr_key(str(reason)) if reason else "—", "danger" if reason else "neutral")
+        fresh = self.session.measurements_fresh
+        grid.set("valid", "OK" if fresh else "NG", "success" if fresh else "warning")
+        grid.set("comm", "OK" if connected else "NG", "success" if connected else "warning")
+        simulation = self.run_modes.mode == RunMode.SIMULATION
+        allowed = simulation and level != "stop"
+        grid.set("permission", "OK" if allowed else self.tr_key("monitor_no_hardware_stop")
+                 if not simulation else "NG", "success" if allowed else "warning")
+        grid.set("latch", self.session.alarm or "—", "danger" if self.session.alarm else "neutral")
+
     def show_stability(self, result):
         tr = self.tr_key
         if self._event_state.get("stable_since") != result.stable_since:
@@ -1534,22 +1561,29 @@ class MainWindow(QMainWindow):
                 start = datetime.fromtimestamp(result.stable_since, UTC).astimezone().strftime("%H:%M:%S")
                 self.trend.record_event("stability", tr("event_stability"),
                                         f"{tr('stability_valid_since')} {start}")
-        if not self.stability.settings.key:
-            self.home.stability_summary.setText("—")
+        grid = self.home.stability_grid
+        settings = self.stability.settings
+        if not settings.key:
+            for key in ("status", "item", "window", "range", "stddev", "slope", "ratio", "stable"):
+                grid.set(key, "—")
             return
-        label = tr(result.status)
-        if self.stability.settings.key:
-            label = (f"{self.tr_key(self.stability.settings.key)} · {label} · "
-                     f"{self.stability.settings.window_s:g} s")
-        if result.span is not None:
-            label += f" · Δ {result.span:.4g} · σ {result.stddev:.4g} · d/dt {result.slope:.4g}/s"
-        if result.valid_since is not None:
-            start = datetime.fromtimestamp(result.valid_since, UTC).astimezone().strftime("%H:%M:%S")
-            label += f" · {tr('stability_valid_since')} {start}"
+        tone = {"stability_stable": "success", "stability_unstable": "warning"}.get(result.status, "neutral")
+        grid.set("status", tr(result.status), tone)
+        grid.set("item", self.tr_key(settings.key))
+        grid.set("window", f"{settings.window_s:g} s")
+        grid.set("range", f"{result.span:.4g}" if result.span is not None else "—")
+        grid.set("stddev", f"{result.stddev:.4g}" if result.stddev is not None else "—")
+        grid.set("slope", f"{result.slope:.4g}/s" if result.slope is not None else "—")
+        grid.set("ratio", "—")
         if result.stable_since is not None:
+            start = datetime.fromtimestamp(result.stable_since, UTC).astimezone().strftime("%H:%M:%S")
             seconds = max(0, int(datetime.now(UTC).timestamp() - result.stable_since))
-            label += f" · {timedelta(seconds=seconds)}"
-        self.home.stability_summary.setText(label)
+            grid.set("stable", f"{start} · {timedelta(seconds=seconds)}")
+        elif result.valid_since is not None:
+            start = datetime.fromtimestamp(result.valid_since, UTC).astimezone().strftime("%H:%M:%S")
+            grid.set("stable", f"{tr('stability_valid_since')} {start}")
+        else:
+            grid.set("stable", "—")
 
     def report_recording_failure(self, error: OSError) -> None:
         logger = logging.getLogger(__name__)
@@ -1626,27 +1660,29 @@ class MainWindow(QMainWindow):
             if hardware and self.circuit_alarms:
                 reason = statuses["alarm"][0]
             level = summary.get("protection") or ("stop" if self.session.alarm else "clear")
-            lines = [f"{mode} · {phase} · {self.tr_key(f'monitor_protection_{level}')}"]
-            for label, key, unit, offset in (("SA", "compressor", "°C", -273.15), ("SH", "eev", "K", 0)):
+            grid = self.home.control_grid
+            grid.set("mode", mode)
+            grid.set("phase", phase)
+            grid.set("protection", self.tr_key(f"monitor_protection_{level}"),
+                     {"stop": "danger", "limit": "warning", "warning": "warning"}.get(level, "success"))
+            for label, key, unit, offset in (("sa", "compressor", "°C", -273.15), ("sh", "eev", "K", 0)):
                 target = summary.get(f"auto_{key}_target")
                 actual = summary.get(f"auto_{key}_actual")
-                measured = self.home.indicator_data.get("role:sa_temperature" if label == "SA" else "role:sh")
+                error = summary.get(f"auto_{key}_error")
+                measured = self.home.indicator_data.get("role:sa_temperature" if key == "compressor" else "role:sh")
                 if actual is None and measured is not None:
                     actual = measured.value
-                parts = [f"{value + offset:.1f}" if isinstance(value, (int, float)) else "—"
-                         for value in (target, actual)]
-                lines.append(f"{label}  {' / '.join(parts)} {unit}")
-            if reason:
-                lines.append(self.tr_key(str(reason)))
+                display = (lambda value: f"{value + offset:.1f}" if isinstance(value, (int, float)) else "—")
+                grid.set(label, f"{display(target)} / {display(actual)} / {display(error)}")
+                grid.set_label_unit(label, unit)
+            grid.set("ff", "—")
+            outputs = [summary.get(f"auto_{key}_final") for key in ("compressor", "eev")]
+            grid.set("output", " / ".join(f"{value:g}" if isinstance(value, (int, float)) else "—" for value in outputs))
+            grid.set("reason", self.tr_key(str(reason)) if reason else "—", "danger" if reason else "neutral")
+            fresh = self.session.measurements_fresh
+            grid.set("valid", "OK" if fresh else "NG", "success" if fresh else "warning")
+            self.update_protection_panel(statuses, level, connected)
             limits = self.session.safety.thresholds
-            stops = limits["stop"]
-            lines.append(f"HP≥{stops['high'] / 1e6:g} / LP≤{stops['low'] / 1e6:g} MPa(a) · "
-                         f"Td≥{stops['discharge'] - 273.15:g}°C")
-            self.home.control_summary.setText("\n".join(lines))
-            if limits != getattr(self, "_shown_limits", None):
-                self._shown_limits = limits
-                self.home.control_summary.setToolTip(
-                    self.tr_key("monitor_control_tooltip") + "\n" + json.dumps(limits, indent=2))
             references = [(key, value, self.tr_key(f"safety_{severity}"), theme.DANGER if severity == "stop" else theme.WARNING)
                           for severity, row in limits.items() for key, value in row.items()]
             if self.auto_settings:

@@ -50,6 +50,27 @@ def test_home_favorites_filter_and_layout_templates(tmp_path, monkeypatch):
         app.processEvents()
 
 
+def test_monitor_tabs_expose_control_protection_and_stability(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(ConfigManager.defaults(), SimulationSession(MockClient(SimulationConfig.load())),
+                        tmp_path / "refprop.json")
+    try:
+        window.show()
+        window.render()
+        app.processEvents()
+        home = window.home
+        assert home.monitor_tabs.count() == 3
+        stop = window.session.safety.thresholds["stop"]
+        assert f"{stop['high'] / 1e6:.2f} MPa(a)" in home.protection_grid.values["high"].text()
+        assert f"{stop['low'] / 1e6:.2f} MPa(a)" in home.protection_grid.values["low"].text()
+        assert home.protection_grid.values["level"].text()
+        assert home.stability_grid.values["status"].text() in ("—",)
+        assert home.control_grid.values["mode"].text()
+    finally:
+        window.close()
+        app.processEvents()
+
+
 def test_airflow_range_marks_out_of_calibration_values():
     formula = airflow_formula("sa_fan", "rpm / 2")
     with pytest.raises(ValueError, match="airflow_out_of_range"):

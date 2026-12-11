@@ -134,16 +134,21 @@ def run(args):
             pump(app, 0.5)
             capture(window, args.output, "manual", meta=meta, args=args)
             window.nav.setCurrentRow(window.pages["home"])
+            window.home.monitor_tabs.setCurrentIndex(0)
+            pump(app, 0.3)
+            capture(window, args.output, "control", meta=meta, args=args)
 
             window.stability = StabilityMonitor(StabilityConfig(
                 key="high", window_s=10, maximum_range=2e6, maximum_stddev=2e5, maximum_slope=2e5,
                 hold_s=2, maximum_gap_s=5))
             pump(app, 6)
+            window.home.monitor_tabs.setCurrentIndex(2)
             window.refresh()
             capture(window, args.output, "stability", meta=meta, args=args)
 
             window.engine.invoke("inject", "high")
             pump(app, 1.5)
+            window.home.monitor_tabs.setCurrentIndex(1)
             window.refresh()
             capture(window, args.output, "protection", meta=meta, args=args)
             window.engine.invoke("inject", "none")

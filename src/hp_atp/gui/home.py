@@ -9,7 +9,7 @@ from PySide6.QtCore import QByteArray, QSettings, Qt
 from PySide6.QtWidgets import (
     QFormLayout, QInputDialog, QLineEdit, QSizePolicy, QSpinBox,
     QComboBox, QDialog, QDialogButtonBox, QFrame, QHeaderView,
-    QHBoxLayout, QLabel, QMenu, QPlainTextEdit, QPushButton, QSplitter, QTableView, QVBoxLayout, QWidget,
+    QHBoxLayout, QLabel, QMenu, QPlainTextEdit, QPushButton, QSplitter, QTabWidget, QTableView, QVBoxLayout, QWidget,
 )
 
 from hp_atp.acquisition.airflow import FANS, airflow_formula
@@ -19,6 +19,7 @@ from hp_atp.gui.circuit_ph import CircuitPH
 from hp_atp.gui.components import SectionHeader, StatusBadge, configure_table
 from hp_atp.gui.measurement_layout import MeasurementLayout
 from hp_atp.gui.monitor_indicators import IndicatorDialog, IndicatorStrip
+from hp_atp.gui.monitor_panels import MonitorGrid
 from hp_atp.gui.home_cards import ACTUATORS, ActuatorTable, AirflowDialog
 from hp_atp.gui.thermo import metric_display_units
 from hp_atp.gui.trend import TrendPage
@@ -41,6 +42,21 @@ BUILTIN_DETAILS = {
     "approach": ("T₁ − T₂", ()),
 }
 STATUS_KEYS = ("status", "connection", "alarm", "elapsed", "record")
+CONTROL_ROWS = (
+    ("mode", "control_mode"), ("phase", "control_phase"), ("protection", "protection_state"),
+    ("sa", "control_loop_sa"), ("sh", "control_loop_sh"), ("ff", "control_ff"),
+    ("output", "control_output"), ("reason", "protection_reason"), ("valid", "control_valid"),
+)
+PROTECTION_ROWS = (
+    ("high", "protection_high"), ("low", "protection_low"), ("discharge", "protection_discharge"),
+    ("level", "protection_state"), ("reason", "protection_reason"), ("valid", "control_valid"),
+    ("comm", "communication"), ("permission", "protection_permission"), ("latch", "protection_latch"),
+)
+STABILITY_ROWS = (
+    ("status", "stability_state"), ("item", "stability_item"), ("window", "stability_window"),
+    ("range", "stability_range"), ("stddev", "stability_stddev"), ("slope", "stability_slope"),
+    ("ratio", "stability_valid_ratio"), ("stable", "stability_stable_time"),
+)
 INDICATORS = (
     ("role:high", "MPa(a)"), ("role:low", "MPa(a)"), ("role:discharge", "°C"),
     ("role:sa_temperature", "°C"), ("role:sh", "K"), ("metric:heating_cop", ""),
@@ -233,14 +249,21 @@ class HomePage(QWidget):
         self.trend = trend
         self.secondary_trend = secondary_trend
         self.circuit_ph = CircuitPH(tr)
-        self.control_summary = QLabel("—")
-        self.control_summary.setWordWrap(True)
-        self.stability_summary = QLabel("—")
-        self.stability_summary.setWordWrap(True)
-        control = self.chart_panel("automatic_control")
-        control.layout().addWidget(self.control_summary)
-        control.layout().addWidget(self.stability_summary)
-        control.layout().addStretch()
+        self.control_grid = MonitorGrid(tr, None, CONTROL_ROWS)
+        self.protection_grid = MonitorGrid(tr, None, PROTECTION_ROWS)
+        self.stability_grid = MonitorGrid(tr, None, STABILITY_ROWS)
+        tabs = QTabWidget()
+        tabs.setObjectName("monitorTabs")
+        tabs.addTab(self.control_grid, tr("automatic_control"))
+        tabs.addTab(self.protection_grid, tr("protection"))
+        tabs.addTab(self.stability_grid, tr("stability_settings"))
+        self.monitor_tabs = tabs
+        control = QFrame()
+        control.setObjectName("monitorPanel")
+        control_layout = QVBoxLayout(control)
+        control_layout.setContentsMargins(3, 2, 3, 2)
+        control_layout.setSpacing(1)
+        control_layout.addWidget(tabs)
         self.sections = {"measurements": panel, "actuators": actuator_panel,
                          "trend": self.trend, "trend_secondary": self.secondary_trend,
                          "ph": self.chart_panel("analysis_ph"), "automatic_control": control}
@@ -380,7 +403,7 @@ class HomePage(QWidget):
         actuator_height = max(self.sections["actuators"].sizeHint().height(),
                               self.actuator_table.sizeHint().height() + 24)
         defaults = {"main": [480, 720], "left": [440, actuator_height],
-                    "right": [210, 210, 140], "lower": [360, 340]}
+                    "right": [190, 190, 230], "lower": [360, 340]}
         for key, sizes in defaults.items():
             splitter = self.splitters[key]
             state = self.preferences.value(f"monitor2/splitter/{key}")
