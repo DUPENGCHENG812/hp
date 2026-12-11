@@ -5,7 +5,8 @@ param(
     [string]$BaseInstaller,
     [string]$UpdateZip,
     [string]$ScreenshotDirectory,
-    [string]$LegacyInstaller
+    [string]$LegacyInstaller,
+    [ValidateSet("Both", "Portable", "Installed")][string]$Scope = "Both"
 )
 $ErrorActionPreference = 'Stop'
 if ($BlockNetwork -and $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
@@ -90,7 +91,15 @@ $restorePythonPath = $env:PYTHONPATH
 try {
     $portable = Join-Path $work 'Offline'
     $installed = Join-Path $work 'ThermoLab 实验 日本語'
-    Expand-Archive -LiteralPath $OfflineZip -DestinationPath $portable
+    if ($Scope -ne "Installed") {
+        Expand-Archive -LiteralPath $OfflineZip -DestinationPath $portable
+    }
+    if ($Scope -ne "Portable" -and $ScreenshotDirectory) {
+        New-Item -ItemType Directory -Path $ScreenshotDirectory -Force | Out-Null
+        try {
+            & (Join-Path $PSScriptRoot 'capture-installer.ps1') -Installer $Installer -Output (Join-Path $ScreenshotDirectory 'phase-d-windows-installer.png')
+        } catch { Write-Warning $_ }
+    }
     $address = '1.1.1.1'
     if ($BlockNetwork) {
         $address = Resolve-DnsName github.com -Type A | Where-Object IPAddress | Select-Object -First 1 -ExpandProperty IPAddress
@@ -108,29 +117,27 @@ try {
     if (Test-RemoteTcp $address) { throw 'Windows can still reach the Internet.' }
     Write-Host 'External TCP probe blocked. Starting installation tests.'
 
-    Push-Location -LiteralPath $portable
-    try {
-        Invoke-Checked '.\scripts\setup-offline.bat'
-        Invoke-Checked '.\scripts\run.bat' @('--smoke-test')
-        Invoke-Checked '.\scripts\run.bat' @('--archive-smoke-test')
-        $portableFixtures = Add-UpgradeFixtures $portable
-        Invoke-Checked '.\scripts\setup-offline.bat'
-        Invoke-Checked '.\scripts\run.bat' @('--smoke-test')
-        Invoke-Checked '.\scripts\run.bat' @('--archive-smoke-test')
-        Assert-UpgradeFixtures $portableFixtures
+    if ($Scope -ne "Installed") {
+        Push-Location -LiteralPath $portable
+        try {
+            Invoke-Checked '.\scripts\setup-offline.bat'
+            Invoke-Checked '.\scripts\run.bat' @('--smoke-test')
+            Invoke-Checked '.\scripts\run.bat' @('--archive-smoke-test')
+            $portableFixtures = Add-UpgradeFixtures $portable
+            Invoke-Checked '.\scripts\setup-offline.bat'
+            Invoke-Checked '.\scripts\run.bat' @('--smoke-test')
+            Invoke-Checked '.\scripts\run.bat' @('--archive-smoke-test')
+            Assert-UpgradeFixtures $portableFixtures
 
+        } finally { Pop-Location }
+    }
+    if ($Scope -ne "Portable") {
         $env:LOCALAPPDATA = Join-Path $work 'User AppData'
         New-Item -ItemType Directory -Path $env:LOCALAPPDATA | Out-Null
         $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
         Remove-Item Env:PYTHONHOME, Env:PYTHONPATH -ErrorAction SilentlyContinue
         $setupLog = Join-Path $work 'inno-setup.log'
         $installerArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=""$installed""", "/LOG=""$setupLog""")
-        if ($ScreenshotDirectory) {
-            New-Item -ItemType Directory -Path $ScreenshotDirectory -Force | Out-Null
-            try {
-                & (Join-Path $PSScriptRoot 'capture-installer.ps1') -Installer $Installer -Output (Join-Path $ScreenshotDirectory 'phase-d-windows-installer.png')
-            } catch { Write-Warning $_ }
-        }
         if ($LegacyInstaller) {
             Start-Checked $Installer $installerArgs
             Start-Checked (Join-Path $installed 'Launcher.exe') @('--smoke-test')
@@ -170,11 +177,9 @@ try {
         Start-Checked (Join-Path $installed 'unins000.exe') @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
         Assert-UpgradeFixtures $installedFixtures
         if (Test-Path -LiteralPath $exe) { throw 'Uninstall left the launcher in place.' }
-    } finally {
-        Pop-Location
     }
     if (Test-RemoteTcp $address) { throw 'Network access returned during the offline tests.' }
-    Write-Host 'Offline ZIP and EXE opened the dashboard and verified SQLite/Parquet. Both preserved the upgrade fixtures.'
+    Write-Host "Offline scope $Scope completed. Startup, data preservation and selected deployment checks passed."
 } finally {
     $env:LOCALAPPDATA = $restoreLocalAppData
     $env:Path = $restorePath

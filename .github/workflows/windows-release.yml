@@ -50,6 +50,10 @@ jobs:
           $expanded = Join-Path $env:RUNNER_TEMP 'bundle-for-build'
           Expand-Archive -LiteralPath "dist/ThermoLab_Offline_v$env:VERSION.zip" -DestinationPath $expanded
           .\scripts\build-windows.ps1 -InnoCompiler $iscc -Wheelhouse (Join-Path $expanded 'wheels')
+      - name: Verify offline developer ZIP
+        shell: pwsh
+        run: |
+          .\scripts\test-offline-release.ps1 -OfflineZip "dist/ThermoLab_Offline_v$env:VERSION.zip" -Installer "dist/installer/ThermoLab_Setup_v${env:VERSION}_x64.exe" -BlockNetwork -Scope Portable
       - name: Download known Phase 2 installer for upgrade acceptance
         shell: pwsh
         env:
@@ -67,7 +71,7 @@ jobs:
       - name: Verify clean offline installation, startup and upgrade
         shell: pwsh
         run: |
-          .\scripts\test-offline-release.ps1 -OfflineZip "dist/ThermoLab_Offline_v$env:VERSION.zip" -Installer "dist/installer/ThermoLab_Setup_v${env:VERSION}_x64.exe" -BlockNetwork -ScreenshotDirectory (Join-Path $PWD "dist/deployment-screenshots") -LegacyInstaller $env:LEGACY_SETUP
+          .\scripts\test-offline-release.ps1 -OfflineZip "dist/ThermoLab_Offline_v$env:VERSION.zip" -Installer "dist/installer/ThermoLab_Setup_v${env:VERSION}_x64.exe" -BlockNetwork -Scope Installed -ScreenshotDirectory (Join-Path $PWD "dist/deployment-screenshots") -LegacyInstaller $env:LEGACY_SETUP
       - name: Collect release files
         shell: pwsh
         run: |
@@ -99,9 +103,10 @@ jobs:
           path: dist/release/*
 
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: ThermoLab-deployment-screenshots
-          if-no-files-found: error
+          if-no-files-found: ignore
           path: dist/deployment-screenshots/*.png
 
   publish:
