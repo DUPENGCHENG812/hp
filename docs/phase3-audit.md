@@ -109,3 +109,22 @@ Phase 3 的源码实现与自动化测试主体完成；3G 的交互细化、3H�
 **Windows 构建**：GitHub Actions `Windows packages`（workflow_dispatch）执行构建与离线安装/升级验证；结果以 Actions 运行为准，不在本机生成安装包。
 **截图来源**：`docs/screenshots/phase3/phase3-storage-summary-1920x1080-dpi100.png`（真实模拟归档 + 容量统计）；`phase3-history-list/trend/search` 由 `scripts/phase3-history-acceptance.py` 生成。
 **Windows 构建运行**：https://github.com/DUPENGCHENG812/hp/actions/runs/48801520665 （提交 `b909830`，workflow_dispatch，不创建 Release）。
+
+## 最终验收结果（本轮）
+
+| 项目 | 结果 | 证据 |
+|---|---|---|
+| 公式温差属性 | 通过 | `Formula.difference`；`tests/test_history_trend.py` 覆盖 300 K 绝对与 5 K 温差 |
+| 降采样跨 ConfigVersion | 通过 | `trend_query` 按 `config_id` 分区；`test_trend_bucket_keeps_extremes_per_config_version` |
+| 3G 测点选择/搜索/分组/多选/收藏 | 通过（源码+单测） | `choose_measurements`；`tests/test_gui.py`/归档测试；截图 `phase3-history-search` |
+| 3G UUID 隐藏/详情复制 | 通过（源码+单测） | 查询表 8 位显示、双击详情；`phase3-history-search` 截图 |
+| 3G 导出 GUI | 部分通过 | 复用既有 `export`/`Cancellation`/进度；本轮未逐按钮人工验收 |
+| 3H 容量统计/保留/OneDrive/版本页 | 通过（源码+单测） | `tests/test_storage_summary.py`；截图 `phase3-storage-summary` |
+| 16/32/64/128 压力测试 | 通过 | `docs/validation/phase3-gui-stress-{16,32,64,128}.json` |
+| 分辨率×DPI 可操作性 | 9/9 通过 | `docs/validation/phase3-dpi-*.json`；`scripts/phase3-dpi-check.py` |
+| 全量回归 | 通过 | `python -m pytest -q`：219 passed, 1 skipped（REFPROP） |
+| Windows 综合构建 | 通过 | Actions run [48801520665](https://github.com/DUPENGCHENG812/hp/actions/runs/48801520665)，提交 `b909830` |
+
+**Windows 工作流成功步骤**：构建源码/离线 ZIP、构建 EXE 安装器、离线开发 ZIP 验证、下载 Phase 2 安装器做升级验收、干净离线安装/启动/升级验证、本地签名更新器验证并截图、标准用户安装验证。产物：`ThermoLab-Windows-x64`（约 217 MB）、`ThermoLab-deployment-screenshots`；`publish` 按设计跳过，未创建 Release。
+
+**条件差异**：压力测试为本机 20 秒、16/32/64/128 测点、REFPROP 未连接；Phase 2D 基准为不同机器/构建/时长，CPU 与延迟不应直接同比，仅作趋势参考。Windows 验收在 GitHub 托管 runner 完成，不在用户现场机器。
