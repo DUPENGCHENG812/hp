@@ -39,9 +39,16 @@ try {
         if ($child.ExitCode -ne 0) { throw "$file exited with code $($child.ExitCode)" }
     }
 
-    $env:LOCALAPPDATA = Join-Path $PSScriptRoot UserData
+    $profileKey = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$($identity.User.Value)"
+    $profile = (Get-ItemProperty -LiteralPath $profileKey).ProfileImagePath
+    if (!$profile -or !(Test-Path -LiteralPath $profile)) { throw "The standard-user profile was not loaded." }
+    $env:USERPROFILE = $profile
+    $env:LOCALAPPDATA = Join-Path $profile "AppData\Local"
+    $env:APPDATA = Join-Path $profile "AppData\Roaming"
+    foreach ($directory in $env:LOCALAPPDATA, $env:APPDATA) {
+        New-Item -Path $directory -ItemType Directory -Force | Out-Null
+    }
     $program = Join-Path $PSScriptRoot "ThermoLab 実験 中文"
-    New-Item -Path $env:LOCALAPPDATA -ItemType Directory | Out-Null
     $flags = @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART")
     $setup = Join-Path $PSScriptRoot setup.exe
     $setupLog = Join-Path $PSScriptRoot setup.log
