@@ -606,6 +606,7 @@
   "safety_stop": "保護停止",
   "hardware_monitor_only": "実機監視のみ",
   "monitor_virtual_connected": "仮想接続",
+  "disconnected": "未接続",
   "monitor_indicators": "主要指標",
   "monitor_save_layout": "配置を保存",
   "monitor_layout_templates": "配置テンプレート",

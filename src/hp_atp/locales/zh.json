@@ -606,6 +606,7 @@
   "safety_stop": "保护停机",
   "hardware_monitor_only": "实机仅监测",
   "monitor_virtual_connected": "虚拟连接",
+  "disconnected": "未连接",
   "monitor_indicators": "核心指标",
   "monitor_save_layout": "保存布局",
   "monitor_layout_templates": "布局模板",

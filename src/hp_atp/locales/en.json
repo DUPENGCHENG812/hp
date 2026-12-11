@@ -606,6 +606,7 @@
   "safety_stop": "Protection stop",
   "hardware_monitor_only": "Hardware read-only",
   "monitor_virtual_connected": "Virtual link",
+  "disconnected": "Disconnected",
   "monitor_indicators": "Key indicators",
   "monitor_save_layout": "Save layout",
   "monitor_layout_templates": "Layout templates",
