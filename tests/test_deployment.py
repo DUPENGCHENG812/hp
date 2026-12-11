@@ -18,7 +18,7 @@ from hp_atp.core.run_mode import RunMode
 from hp_atp.core.runtime_thread import RuntimeThread
 from hp_atp.core.state_machine import SystemState
 from hp_atp.deployment.install import Installation
-from hp_atp.deployment.package import check_package
+from hp_atp.deployment.package import check_package, safe_path
 from hp_atp.deployment.user_files import backup_configuration, check_user_schema, import_runtime
 
 BASE = {
@@ -218,3 +218,12 @@ def test_legacy_migration_preserves_original_and_backs_up(tmp_path, monkeypatch)
     assert json.loads((destination / "settings.json").read_text(encoding="utf-8"))["schema_version"] == 2
     assert json.loads(path.read_text(encoding="utf-8"))["schema_version"] == 1
     assert list((destination.parent / "backups").glob("*/settings.json"))
+
+
+
+def test_windows_package_paths_allow_dependency_license_filenames():
+    name = "_internal/pyqtgraph/colors/maps/CC0 legal code - applies to virids, magma, plasma, inferno and cividis.txt"
+    assert "/".join(safe_path(name)) == name
+    for unsafe in ("_internal/file.txt:stream", "_internal/COM¹.txt", "_internal/CON .txt", "_internal/folder./data"):
+        with pytest.raises(ValueError, match="Invalid package path"):
+            safe_path(unsafe)

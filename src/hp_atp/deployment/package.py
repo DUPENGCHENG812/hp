@@ -14,7 +14,7 @@ COMPATIBILITY = ("protocol", "platform", "python", "lock_sha256", "config_schema
 METADATA_LIMIT = 8 * 1024**2
 PAYLOAD_LIMIT = 4 * 1024**3
 RSA_SHA256_IDENTIFIER = bytes.fromhex("3031300d060960864801650304020105000420")
-DEVICE_NAME = re.compile(r"(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])", re.IGNORECASE)
+DEVICE_NAME = re.compile(r"(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9¹²³]|LPT[0-9¹²³])", re.IGNORECASE)
 
 
 def version_id(build):
@@ -35,8 +35,9 @@ def safe_path(name):
         raise ValueError("Invalid package path")
     parts = name.split("/")
     for part in parts:
-        if (not re.fullmatch(r"[a-zA-Z0-9_.+ -]+", part) or part.endswith((".", " "))
-                or DEVICE_NAME.fullmatch(part.split(".")[0])):
+        if (not part or part.endswith((".", " "))
+                or any(ord(character) < 32 or character in '<>:"\\|?*' for character in part)
+                or DEVICE_NAME.fullmatch(part.split(".")[0].rstrip(" "))):
             raise ValueError(f"Invalid package path: {name}")
     if name not in ("ThermLab.exe", "build.json") and not name.startswith("_internal/"):
         raise ValueError(f"Unexpected package path: {name}")
