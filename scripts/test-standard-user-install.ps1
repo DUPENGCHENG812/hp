@@ -27,6 +27,10 @@ try {
         throw "The acceptance process has administrator rights."
     }
     $env:Path = "$env:SystemRoot\System32"
+    $env:TEMP = Join-Path $PSScriptRoot Temp
+    $env:TMP = $env:TEMP
+    $env:QT_QPA_PLATFORM = "offscreen"
+    New-Item -Path $env:TEMP -ItemType Directory | Out-Null
     Remove-Item Env:PYTHONHOME, Env:PYTHONPATH -ErrorAction SilentlyContinue
     if (Get-Command python.exe,py.exe -ErrorAction SilentlyContinue) { throw "Python is on the test user's PATH." }
 
@@ -39,7 +43,9 @@ try {
     $program = Join-Path $PSScriptRoot "ThermoLab 実験 中文"
     New-Item -Path $env:LOCALAPPDATA -ItemType Directory | Out-Null
     $flags = @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART")
-    Assert-Exit (Join-Path $PSScriptRoot setup.exe) ($flags + "/DIR=""$program""")
+    $setup = Join-Path $PSScriptRoot setup.exe
+    $setupLog = Join-Path $PSScriptRoot setup.log
+    Assert-Exit $setup ($flags + "/DIR=""$program""" + "/LOG=""$setupLog""")
     Assert-Exit (Join-Path $program Launcher.exe) @("--smoke-test")
     $runtime = Join-Path $env:LOCALAPPDATA "ThermLab/runtime"
     if (!(Test-Path -LiteralPath $runtime)) { throw "The standard user's runtime was not created." }
@@ -66,6 +72,8 @@ try {
     $log = Join-Path $root test.log
     if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 35 | Write-Host }
     if ($process.ExitCode -ne 0 -or !(Test-Path -LiteralPath $log)) {
+        $setupLog = Join-Path $root setup.log
+        if (Test-Path -LiteralPath $setupLog) { Get-Content -LiteralPath $setupLog -Tail 45 | Write-Host }
         throw "The standard-user installer test failed with code $($process.ExitCode)."
     }
 } finally {

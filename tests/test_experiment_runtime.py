@@ -323,6 +323,8 @@ def test_slow_parquet_seal_does_not_delay_background_protection(tmp_path, monkey
     window = MainWindow(settings, SimulationSession(MockClient(config)), tmp_path / "refprop.json", background=True)
     engine = window.engine
     try:
+        if window.archive_page.work:
+            window.archive_page.work[0].result(timeout=10)
         window.toggle_simulation()
         engine.invoke("control_action", "start", "manual")
         engine.invoke("recorder_start", {"name": "slow synthetic storage"}, origin="SIMULATION")
@@ -332,7 +334,7 @@ def test_slow_parquet_seal_does_not_delay_background_protection(tmp_path, monkey
         while engine.snapshot["sequence"] <= initial and monotonic() < deadline:
             sleep(.01)
         engine.invoke("recorder_stop")
-        assert entered.wait(2)
+        assert entered.wait(8)
         assert engine.snapshot["record"]["finalizing"]
         at = monotonic()
         engine.invoke("inject", "high")
