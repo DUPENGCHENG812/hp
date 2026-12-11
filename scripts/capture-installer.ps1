@@ -16,13 +16,21 @@ public static class InnoCapture {
 '@
 $process = Start-Process -FilePath $Installer -PassThru
 try {
-    for ($i = 0; $i -lt 40; $i++) {
+    $handle = [IntPtr]::Zero
+    for ($i = 0; $i -lt 20; $i++) {
         $process.Refresh()
         if ($process.HasExited) { throw 'The interactive installer exited before capture.' }
-        if ($process.MainWindowHandle -ne 0) { break }
-        Start-Sleep -Milliseconds 250
+        $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($process.Id)" |
+            ForEach-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue })
+        foreach ($candidate in @($process) + $children) {
+            if ($candidate.MainWindowHandle -ne 0) {
+                $handle = $candidate.MainWindowHandle
+                break
+            }
+        }
+        if ($handle -ne 0) { break }
+        Start-Sleep -Milliseconds 500
     }
-    $handle = $process.MainWindowHandle
     $rect = New-Object InnoCapture+Rect
     if ($handle -eq 0 -or ![InnoCapture]::GetWindowRect($handle, [ref]$rect)) {
         throw 'The runner did not expose the interactive installer window.'
@@ -48,6 +56,8 @@ try {
     } finally { $bitmap.Dispose() }
 } finally {
     if (!$process.HasExited) {
+        Get-CimInstance Win32_Process -Filter "ParentProcessId = $($process.Id)" |
+            ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
         Stop-Process -Id $process.Id -Force
         $process.WaitForExit()
     }
