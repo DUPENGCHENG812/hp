@@ -26,6 +26,7 @@ def health_check(directory):
 def run(root, args):
     installation = Installation(root)
     state = installation.state()
+    installation.save_selection(state)
     token = uuid4().hex
     while True:
         current = state["current"]
@@ -36,11 +37,16 @@ def run(root, args):
         installation.request.unlink(missing_ok=True)
         env = {**os.environ, "THERMOLAB_INSTALL": str(root), "THERMOLAB_SESSION": token,
                "PYINSTALLER_RESET_ENVIRONMENT": "1"}
-        result = subprocess.run([str(installation.version_path(current) / "ThermLab.exe"), *args],
-                                env=env, check=False)
-        if result.returncode == 72:
+        with TemporaryDirectory(prefix="thermolab-startup-") as startup:
+            ready = Path(startup) / "ready"
+            env["THERMOLAB_READY"] = str(ready)
+            result = subprocess.run([str(installation.version_path(current) / "ThermLab.exe"), *args],
+                                    env=env, check=False)
+            startup_failed = result.returncode == 72 or (result.returncode and not args and not ready.is_file())
+        if startup_failed and state["previous"]:
             installation.rollback(state, health_check, automatic=True)
             state = installation.state()
+            env.pop("THERMOLAB_READY", None)
             result = subprocess.run([str(installation.version_path(state["current"]) / "ThermLab.exe"), *args],
                                     env=env, check=False)
             return result.returncode

@@ -151,6 +151,8 @@ def main() -> int:
             return app.exec()
         window = MainWindow(settings, SimulationSession(MockClient(config)), config_manager=config_manager, background=True)
         window.show()
+        if ready := os.environ.get("THERMOLAB_READY"):
+            QTimer.singleShot(0, lambda: Path(ready).touch())
         shown = True
         if args.smoke_test:
             def finish_smoke_test():

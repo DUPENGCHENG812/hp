@@ -108,7 +108,8 @@ def test_startup_writes_lifecycle_log(tmp_path):
                             check=True, capture_output=True, text=True)
     assert "SIMULATION | DISCONNECTED" in result.stdout
     log = (tmp_path / "runtime/logs/hp-atp.log").read_text(encoding="utf-8")
-    assert "HP-ATP v0.1 startup" in log
+    version = result.stdout.split("|", 1)[0].strip()
+    assert f"{version} startup" in log
     assert "HP-ATP shutdown" in log
 
 

@@ -34,6 +34,8 @@ class Installation:
             old = previous["current"]
             rollback = old if compatible(self.factory, old) and self.available(old) else None
             return {"factory": factory, "current": self.factory, "previous": rollback, "history": previous["history"]}
+        if version_id(previous["current"]) == factory:
+            previous["current"] = self.factory
         return previous
 
     def available(self, build):
@@ -58,6 +60,9 @@ class Installation:
         if target:
             new_state.update(current=target, previous=state["current"])
         write_json(self.pointer, new_state)
+
+    def save_selection(self, state):
+        write_json(self.pointer, state)
 
     def rollback_target(self, state):
         previous = state["previous"]
