@@ -36,7 +36,13 @@ VALUES = {1: (6.5e6, "Pa"), 2: (3.2e6, "Pa"), 3: (332., "K"), 4: (296., "K"), 5:
 class SyntheticLogger(StreamRequestHandler):
     def handle(self):
         self.request.setsockopt(IPPROTO_TCP, TCP_NODELAY, 1)
-        for request in self.rfile:
+        while True:
+            try:
+                request = self.rfile.readline()
+            except OSError:
+                return
+            if not request:
+                return
             parts = request.strip().split()
             if len(parts) != 2 or parts[0] != b":MEMORY:VREAL?":
                 return
@@ -186,8 +192,6 @@ def run(args):
                                  "verified_segments": sum(item["status"] == "verified" for item in segments),
                                  "staging_bytes": sum(item.get("csv_bytes", 0) for item in segments),
                                  "parquet_bytes": sum(item.get("bytes", 0) for item in segments)}
-            assert rows and rows == unique and not missing
-            assert all(item["status"] == "verified" for item in segments)
         report["requests"] = sum(server.queries.values())
         groups = Counter()
         seen = set()
@@ -196,18 +200,26 @@ def run(args):
             for row in csv.DictReader(stream):
                 groups[row["timestamp"]] += 1
                 key = row["timestamp"], row["key"]
-                assert key not in seen
                 seen.add(key)
                 invalid += int(row["valid"] != "1" or row["source"] != "MEASURED" or not row["sample_time"])
-        report.update(csv_rows=len(seen), csv_frames=len(groups), csv_invalid=invalid)
-        assert all(count == args.channels for count in groups.values())
-        assert not invalid and not report["csv_error"] and not report["protection"]
+        report.update(csv_rows=len(seen), csv_frames=len(groups), csv_invalid=invalid,
+                      csv_duplicate_keys=sum(groups.values()) - len(seen),
+                      csv_frames_by_row_count=dict(Counter(groups.values())))
         args.output.write_text(json.dumps(report, indent=2), encoding="utf-8")
+        if args.archive:
+            assert rows and rows == unique and not missing, "Archived sample identity failed"
+            assert all(item["status"] == "verified" for item in segments), "An archive segment was not verified"
+        assert not report["csv_duplicate_keys"], "Duplicate CSV measurement and frame keys"
+        assert all(count == args.channels for count in groups.values()), "Incomplete CSV frames"
+        assert not report["csv_error"], "CSV writing failed"
+        if not args.allow_communication_faults:
+            assert not invalid and not report["protection"], "Invalid measurement or protection alarm"
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", action="store_true")
+    parser.add_argument("--allow-communication-faults", action="store_true")
     parser.add_argument("--seconds", default=15, type=int)
     parser.add_argument("--channels", default=64, type=int, choices=(16, 32, 64))
     parser.add_argument("--output", required=True, type=Path)
