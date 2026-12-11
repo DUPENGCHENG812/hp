@@ -35,9 +35,7 @@ class Installation:
         try:
             previous = read_json(self.pointer)
         except FileNotFoundError:
-            event = history_entry("full install", self.factory)
-            event["at"] = self.factory.get("built_at", "")
-            return {"factory": factory, "current": self.factory, "previous": None, "history": [event]}
+            return {"factory": factory, "current": self.factory, "previous": None, "history": []}
         if previous["factory"] != factory:
             old = previous["current"]
             rollback = old if compatible(self.factory, old) and self.available(old) else None
@@ -66,6 +64,8 @@ class Installation:
         write_json(self.pointer, new_state)
 
     def save_selection(self, state):
+        if not self.pointer.exists():
+            state["history"] = [*state["history"], history_entry("full install", state["current"])]
         write_json(self.pointer, state)
 
     def rollback_target(self, state):

@@ -17,7 +17,7 @@
 ## 迁移源码运行环境
 
 1. 结束源码版记录，确保归档完成并退出。备份原 `runtime` 和独立数据目录。
-2. 在首次启动 EXE 主界面前安装程序。通过 PowerShell 执行：
+2. 在首次启动 EXE 主界面前安装程序。在 PowerShell 运行下方命令。
 
    ```powershell
    & "$env:LOCALAPPDATA\Programs\ThermLab\Launcher.exe" --import-runtime 'D:\旧版本\runtime'
