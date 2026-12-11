@@ -1,0 +1,20 @@
+name: Phase D account diagnostic
+on:
+  push:
+    branches: ['phase-d-account-check/**']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  install:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: ThermoLab-Windows-x64
+          path: tested-installer
+          run-id: 48733045537
+          github-token: ${{ github.token }}
+      - shell: pwsh
+        run: .\scripts\test-standard-user-install.ps1 -Installer tested-installer/ThermoLab_Setup_v0.1.0_x64.exe
