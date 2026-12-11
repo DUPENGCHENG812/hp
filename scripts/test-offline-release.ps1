@@ -4,7 +4,8 @@ param(
     [switch]$BlockNetwork,
     [string]$BaseInstaller,
     [string]$UpdateZip,
-    [string]$ScreenshotDirectory
+    [string]$ScreenshotDirectory,
+    [string]$LegacyInstaller
 )
 $ErrorActionPreference = 'Stop'
 if ($BlockNetwork -and $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
@@ -61,6 +62,7 @@ function Assert-UpgradeFixtures {
 
 $Installer = (Resolve-Path -LiteralPath $Installer).Path
 if ($BaseInstaller) { $BaseInstaller = (Resolve-Path -LiteralPath $BaseInstaller).Path }
+if ($LegacyInstaller) { $LegacyInstaller = (Resolve-Path -LiteralPath $LegacyInstaller).Path }
 if ($UpdateZip) { $UpdateZip = (Resolve-Path -LiteralPath $UpdateZip).Path }
 $checker = Join-Path $PSScriptRoot 'check-installed-update.py'
 $checkerPython = Join-Path $PSScriptRoot '..\.build-windows\Scripts\python.exe'
@@ -108,7 +110,19 @@ try {
         $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
         Remove-Item Env:PYTHONHOME, Env:PYTHONPATH -ErrorAction SilentlyContinue
         $installerArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=""$installed""")
-        if ($BaseInstaller) { Start-Checked $BaseInstaller $installerArgs }
+        if ($ScreenshotDirectory) {
+            New-Item -ItemType Directory -Path $ScreenshotDirectory -Force | Out-Null
+            try {
+                & (Join-Path $PSScriptRoot 'capture-installer.ps1') -Installer $Installer -Output (Join-Path $ScreenshotDirectory 'phase-d-windows-installer.png')
+            } catch { Write-Warning $_ }
+        }
+        if ($LegacyInstaller) {
+            Start-Checked $LegacyInstaller $installerArgs
+            Start-Checked (Join-Path $installed 'ThermLab.exe') @('--smoke-test')
+            $legacyFixtures = Add-UpgradeFixtures (Join-Path $env:LOCALAPPDATA 'ThermLab')
+            Start-Checked $Installer $installerArgs
+            Assert-UpgradeFixtures $legacyFixtures
+        } elseif ($BaseInstaller) { Start-Checked $BaseInstaller $installerArgs }
         else { Start-Checked $Installer $installerArgs }
         $exe = Join-Path $installed 'Launcher.exe'
         Start-Checked $exe @('--smoke-test')

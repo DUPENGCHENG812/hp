@@ -50,10 +50,24 @@ jobs:
           $expanded = Join-Path $env:RUNNER_TEMP 'bundle-for-build'
           Expand-Archive -LiteralPath "dist/ThermoLab_Offline_v$env:VERSION.zip" -DestinationPath $expanded
           .\scripts\build-windows.ps1 -InnoCompiler $iscc -Wheelhouse (Join-Path $expanded 'wheels')
+      - name: Download known Phase 2 installer for upgrade acceptance
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $legacy = Join-Path $env:RUNNER_TEMP 'legacy-thermolab'
+          gh release download v0.1.0 --repo $env:GITHUB_REPOSITORY --dir $legacy --pattern ThermoLab_Setup.exe --pattern SHA256SUMS.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Could not retrieve the legacy installer.' }
+          $line = Get-Content (Join-Path $legacy SHA256SUMS.txt) | Where-Object { $_ -match '\sThermoLab_Setup\.exe$' }
+          $installer = Join-Path $legacy ThermoLab_Setup.exe
+          if (!$line -or (Get-FileHash -LiteralPath $installer).Hash -ne ($line -split '\s+')[0]) {
+            throw 'Legacy installer checksum did not match.'
+          }
+          "LEGACY_SETUP=$installer" >> $env:GITHUB_ENV
       - name: Verify clean offline installation, startup and upgrade
         shell: pwsh
         run: |
-          .\scripts\test-offline-release.ps1 -OfflineZip "dist/ThermoLab_Offline_v$env:VERSION.zip" -Installer "dist/installer/ThermoLab_Setup_v${env:VERSION}_x64.exe" -BlockNetwork -ScreenshotDirectory (Join-Path $PWD "dist/deployment-screenshots")
+          .\scripts\test-offline-release.ps1 -OfflineZip "dist/ThermoLab_Offline_v$env:VERSION.zip" -Installer "dist/installer/ThermoLab_Setup_v${env:VERSION}_x64.exe" -BlockNetwork -ScreenshotDirectory (Join-Path $PWD "dist/deployment-screenshots") -LegacyInstaller $env:LEGACY_SETUP
       - name: Collect release files
         shell: pwsh
         run: |
