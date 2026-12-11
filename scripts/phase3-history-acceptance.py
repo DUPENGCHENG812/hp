@@ -156,6 +156,11 @@ def run(args):
             page.search()
             wait(app, lambda: not page.work, 30)
             capture(window, args.output, "history-search", meta, (1920, 1080))
+            page.tabs.setCurrentIndex(2)
+            page.refresh_storage_stats()
+            wait(app, lambda: not page.work, 30)
+            pump(app, 0.3)
+            capture(window, args.output, "storage-summary", meta, (1920, 1080))
             print("history rows:", len(page.history_trend.curves), "curves; screenshot output:", args.output)
         finally:
             window.close()

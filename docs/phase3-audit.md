@@ -107,3 +107,5 @@ Phase 3 的源码实现与自动化测试主体完成；3G 的交互细化、3H�
 **DPI 可操作性**：`scripts/phase3-dpi-check.py` 对 1366×768、1920×1080、2560×1440 × 100%/125%/150% 共 9 组检查窗口尺寸、顶栏按钮可达性、文本宽度与测量区高度，全部通过；报告 `docs/validation/phase3-dpi-*.json`。
 
 **Windows 构建**：GitHub Actions `Windows packages`（workflow_dispatch）执行构建与离线安装/升级验证；结果以 Actions 运行为准，不在本机生成安装包。
+**截图来源**：`docs/screenshots/phase3/phase3-storage-summary-1920x1080-dpi100.png`（真实模拟归档 + 容量统计）；`phase3-history-list/trend/search` 由 `scripts/phase3-history-acceptance.py` 生成。
+**Windows 构建运行**：https://github.com/DUPENGCHENG812/hp/actions/runs/48801520665 （提交 `b909830`，workflow_dispatch，不创建 Release）。
