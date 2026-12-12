@@ -6,8 +6,8 @@ import logging
 import queue
 import threading
 import time
-from math import isfinite
 from datetime import UTC, datetime
+from math import isfinite
 from pathlib import Path
 
 from hp_atp.acquisition.airflow import airflow_value
@@ -257,6 +257,14 @@ class BenchService:
         self.pboard_connected = False
         self.devices = ALL_DEVICES
         self._lock = threading.RLock()
+        # Admission and dispatch share a short critical section. Never hold it
+        # during file I/O, callbacks or a thread join.
+        self._gate = threading.RLock()
+        self._wake = threading.Event()
+        self._urgent = {}
+        self._rejections = {}
+        self._record_epoch = 0
+        self._read_epoch = {kind: 0 for kind in FAN_SPECS}
         self._commands = queue.Queue(maxsize=2048)
         self._snapshots = {kind: DeviceSnapshot(kind, BenchState.DISCONNECTED) for kind in ALL_DEVICES}
         self._logs = []
@@ -293,71 +301,131 @@ class BenchService:
 
     # -- lifecycle -----------------------------------------------------
     def start(self):
-        if self._thread is None:
-            self._thread = threading.Thread(target=self._run, name="device-bench", daemon=True)
-            self._thread.start()
+        with self._gate:
+            if not self._closed and self._thread is None:
+                self._thread = threading.Thread(target=self._run, name="device-bench", daemon=True)
+                self._thread.start()
 
     def close(self):
-        if self._closed:
-            return
-        self._closed = True
-        self._stop.set()
-        if self._thread:
-            self._thread.join(timeout=2)
-            self._thread = None
+        with self._gate:
+            if self._closed and self._thread is None:
+                return
+            self._closed = True
+            self._stop.set()
+            self._wake.set()
+            thread = self._thread
+        if thread is None:
+            self._shutdown()
+        elif thread is not threading.current_thread():
+            thread.join(timeout=2)
+            if thread.is_alive():
+                raise TimeoutError("bench_shutdown_pending")
+
+    def _shutdown(self):
+        for kind, fan in self.fans.items():
+            fan.disconnect()
+            self._reads[kind]["continuous"] = False
+        self.pboard.connected = self.pboard_connected = False
         self._cmd_record_stop("closed")
-        self.pboard.connected = False
-        self.pboard_connected = False
+        with self._lock:
+            for kind in (*self.fans, DeviceKind.PBOARD):
+                self._snapshots[kind] = DeviceSnapshot(kind, BenchState.DISCONNECTED)
+        with self._gate:
+            self._thread = None
+
+    def _invalidate(self, kind):
+        self._device_epoch[kind] += 1
+        self._targets.pop(kind, None)
+        self._target_queued.discard(kind)
 
     def set_blocked_reason(self, reason):
-        reason = str(reason or "")
-        if reason != self._blocked_reason:
+        with self._gate:
+            reason = str(reason or "")
+            if reason == self._blocked_reason:
+                return
             self._block_epoch += 1
-        self._blocked_reason = reason
-        if reason:
+            self._blocked_reason = reason
             self._targets.clear()
             self._target_queued.clear()
-            for state in self._reads.values():
-                state["continuous"] = False
+            if reason:
+                self.stop_all()
 
-    def _submit(self, action, *args, safety=False):
-        device = args[0] if args and isinstance(args[0], DeviceKind) else None
-        command = (action, args, self._device_epoch.get(device, 0), self._block_epoch)
-        try:
-            if safety:
-                self._commands.put(command, timeout=0.2)
+    def stop_all(self):
+        """Stop simulated fans and continuous reads. Recording is independent."""
+        with self._gate:
+            if self._closed:
+                return False
+            for kind in self.fans:
+                self.fan_stop(kind)
+                self.stop_continuous(kind)
+            return True
+
+    @staticmethod
+    def _command_device(action, args):
+        if action == "pboard":
+            return DeviceKind.PBOARD
+        return args[0] if args and isinstance(args[0], DeviceKind) else None
+
+    def _submit(self, action, *args):
+        device = self._command_device(action, args)
+        with self._gate:
+            if self._closed:
+                return False
+            # One slot per stop type and device, independent of FIFO capacity.
+            if action in ("stop", "disconnect", "continuous_stop", "record_stop"):
+                if action == "record_stop":
+                    self._record_epoch += 1
+                elif action == "continuous_stop":
+                    self._read_epoch[device] += 1
+                else:
+                    self._invalidate(device)
+                    if action == "disconnect" and device in self._read_epoch:
+                        self._read_epoch[device] += 1
+                self._urgent[action, device] = (action, args)
             else:
-                self._commands.put_nowait(command)
-        except queue.Full:
-            self._dropped_requests += 1
-            return False
-        return True
+                epoch = self._device_epoch.get(device, 0)
+                if action == "record_start":
+                    epoch = self._record_epoch
+                elif action == "continuous_start":
+                    epoch = self._read_epoch[device]
+                try:
+                    self._commands.put_nowait((action, args, epoch, self._block_epoch))
+                except queue.Full:
+                    self._dropped_requests += 1
+                    return False
+                if action == "inject":
+                    # Faults and explicit resets keep FIFO order. Both fence old controls.
+                    self._invalidate(device)
+            self._wake.set()
+            return True
 
     # -- commands ------------------------------------------------------
     def connect(self, kind: DeviceKind):
         return self._submit("connect", kind)
 
     def disconnect(self, kind: DeviceKind):
-        return self._submit("disconnect", kind, safety=True)
+        return self._submit("disconnect", kind)
 
     def fan_target(self, kind: DeviceKind, rpm: float):
-        self._targets[kind] = float(rpm)
-        if kind in self._target_queued:
+        with self._gate:
+            if self._closed:
+                return False
+            value = float(rpm)
+            if kind not in self._target_queued:
+                if not self._submit("target", kind):
+                    return False
+                self._target_queued.add(kind)
+            self._targets[kind] = value
             return True
-        self._target_queued.add(kind)
-        submitted = self._submit("target", kind)
-        if not submitted:
-            self._target_queued.discard(kind)
-        return submitted
 
     def fan_start(self, kind: DeviceKind):
         return self._submit("start", kind)
 
     def fan_stop(self, kind: DeviceKind):
-        return self._submit("stop", kind, safety=True)
+        return self._submit("stop", kind)
 
     def inject(self, kind: DeviceKind, fault: SimFault):
-        return self._submit("inject", kind, fault, safety=fault == SimFault.NONE)
+        return self._submit("inject", kind, fault)
 
     def read_once(self, kind: DeviceKind):
         return self._submit("read_once", kind)
@@ -369,7 +437,7 @@ class BenchService:
         return self._submit("record_start", kind, note, parameters or {})
 
     def stop_record(self, reason=""):
-        return self._submit("record_stop", reason, safety=True)
+        return self._submit("record_stop", reason)
 
     def start_continuous(self, kind: DeviceKind, period_s=1.0):
         return self._submit("continuous_start", kind, float(period_s))
@@ -389,76 +457,93 @@ class BenchService:
         return self._record_dir
 
     def record_status(self):
-        return {"state": self._record_state, "session_id": self._session_id,
-                "device": self._session.device.value if self._session else "",
-                "error": self._record_error, "directory": str(self._record_dir or self._failed_dir or ""),
-                "last_session": self._last_finished_session,
-                "events": len(self._record_events), "dropped": self._dropped_requests}
+        with self._gate:
+            return {"state": self._record_state, "session_id": self._session_id,
+                    "device": self._session.device.value if self._session else "",
+                    "error": self._record_error, "directory": str(self._record_dir or self._failed_dir or ""),
+                    "last_session": self._last_finished_session,
+                    "events": len(self._record_events), "dropped": self._dropped_requests}
 
     def _close_record_streams(self):
-        for stream in (self._csv, self._json, self._log_stream):
-            if stream is not None:
+        streams = (("samples.csv", self._csv), ("session.json", self._json),
+                   ("comm.log", self._log_stream))
+        self._csv = self._json = self._log_stream = self._writer = None
+        for name, stream in streams:
+            if stream is None:
+                continue
+            for operation in ("flush", "close"):
                 try:
-                    stream.close()
-                except OSError:
-                    pass
-        self._csv = self._json = self._log_stream = None
+                    getattr(stream, operation)()
+                except Exception as exc:
+                    self._record_problem(f"{name} {operation}", exc)
 
-    def _fail_record(self, exc):
-        self._record_state = "failed"
-        self._record_error = f"{type(exc).__name__}: {exc}"
-        self._failed_dir = self._record_dir
+    def _record_problem(self, stage, exc):
+        message = f"{stage}: {type(exc).__name__}: {exc}"
+        self._record_error = " | ".join(filter(None, (self._record_error, message)))
+
+    def _finish_record(self):
         self._close_record_streams()
-        self._record_dir = None
-        try:
+        if self._record_error:
             self._append_log(LogEntry(datetime.now(UTC), DeviceKind.LOGGER, "ERROR",
                                       "record failed: " + self._record_error, error=True))
-        except Exception:
-            pass
-
-    def _handle(self, command):
-        if not command:
-            return
-        action, args, device_epoch, block_epoch = command
-        safety = action in ("stop", "disconnect", "record_stop") or (
-            action == "inject" and len(args) > 1 and args[1] == SimFault.NONE)
-        device = args[0] if args and isinstance(args[0], DeviceKind) else None
-        if action == "target":
-            self._target_queued.discard(device)
-        if self._blocked_reason and not safety:
-            target = device or DeviceKind.LOGGER
-            self._log(target, "ERROR", "blocked: " + self._blocked_reason, error=True)
-            return
-        if block_epoch != self._block_epoch and not safety:
-            self._log(device or DeviceKind.LOGGER, "ERROR", "stale request dropped (block epoch)", error=True)
-            return
-        if device is not None and not safety and device_epoch != self._device_epoch[device]:
-            self._log(device, "ERROR", "stale request dropped (device epoch)", error=True)
-            return
-        try:
-            getattr(self, f"_cmd_{action}")(*args)
-        except (OSError, ValueError, TimeoutError) as exc:
-            self._log(device or DeviceKind.LOGGER, "ERROR", str(exc), error=True)
-
-    def _process_batch(self, batch):
-        stopped = {args[0] for action, args, device_epoch, block_epoch in batch
-                   if action in ("stop", "disconnect") and args and isinstance(args[0], DeviceKind)}
-        safety, normal = [], []
-        for command in batch:
-            action, args, device_epoch, block_epoch = command
-            is_safety = action in ("stop", "disconnect", "record_stop") or (
-                action == "inject" and len(args) > 1 and args[1] == SimFault.NONE)
-            if is_safety:
-                safety.append(command)
-            elif args and isinstance(args[0], DeviceKind) and args[0] in stopped:
-                if action == "target":
-                    self._target_queued.discard(args[0])
-                    self._targets.pop(args[0], None)
-                self._log(args[0], "ERROR", "superseded by stop", error=True)
+        with self._gate:
+            if self._record_error:
+                self._failed_dir = self._record_dir
             else:
-                normal.append(command)
-        for command in safety + normal:
-            self._handle(command)
+                self._last_finished_session = self._session_id
+            self._record_dir = None
+            self._record_state = "failed" if self._record_error else "stopped"
+
+    def _fail_record(self, exc):
+        self._record_state = "stopping"
+        self._record_problem("record", exc)
+        self._finish_record()
+
+    def _next_command(self):
+        # Select one command at a time so a stop can preempt even a partially
+        # processed batch. Only actuator work expires at a device fence.
+        with self._gate:
+            if self._closed:
+                return None
+            if self._urgent:
+                action, args = self._urgent.pop(next(iter(self._urgent)))
+                if action in ("stop", "disconnect"):
+                    # Also cancel starts submitted while this stop was pending.
+                    self._invalidate(args[0])
+                return action, args
+            try:
+                action, args, epoch, block = self._commands.get_nowait()
+            except queue.Empty:
+                return None
+            device = self._command_device(action, args)
+            if action != "inject":
+                if self._blocked_reason:
+                    return "reject", (device, "blocked: " + self._blocked_reason)
+                if block != self._block_epoch:
+                    return "reject", (device, "stale request dropped (block epoch)")
+            if action == "record_start":
+                if epoch != self._record_epoch:
+                    return "reject", (device, "record start cancelled")
+                args = (*args, epoch)
+            elif action == "continuous_start":
+                if epoch != self._read_epoch[device]:
+                    return "reject", (device, "continuous read cancelled")
+            elif action in ("connect", "target", "start"):
+                if epoch != self._device_epoch[device]:
+                    return "reject", (device, "stale request dropped (superseded)")
+                if action == "target":
+                    self._target_queued.discard(device)
+                    args = (device, self._targets.pop(device))
+            return action, args
+
+    def last_rejection(self, device):
+        with self._gate:
+            return self._rejections.get(device)
+
+    def _cmd_reject(self, device, reason):
+        with self._gate:
+            self._rejections[device] = (time.monotonic_ns(), reason)
+        self._log(device or DeviceKind.LOGGER, "ERROR", reason, error=True)
 
     def _fan(self, kind):
         if kind not in self.fans:
@@ -480,10 +565,8 @@ class BenchService:
             raise ValueError("bench_integration_only")
 
     def _cmd_disconnect(self, kind: DeviceKind):
-        self._device_epoch[kind] += 1
-        self._targets.pop(kind, None)
-        self._target_queued.discard(kind)
         if kind in self.fans:
+            self._reads[kind]["continuous"] = False
             self._fan(kind).disconnect()
             self._log(kind, "INFO", "disconnected")
         elif kind == DeviceKind.PBOARD:
@@ -491,10 +574,7 @@ class BenchService:
             self.pboard_connected = False
             self._log(kind, "INFO", "disconnected")
 
-    def _cmd_target(self, kind):
-        rpm = self._targets.pop(kind, None)
-        if rpm is None:
-            return
+    def _cmd_target(self, kind, rpm):
         self._fan(kind).set_target(rpm)
         self._log(kind, "TX", f"target {rpm:g} rpm (simulated)")
 
@@ -503,17 +583,13 @@ class BenchService:
         self._log(kind, "INFO", "start (simulated)")
 
     def _cmd_stop(self, kind):
-        self._device_epoch[kind] += 1
-        self._targets.pop(kind, None)
-        self._target_queued.discard(kind)
         self._fan(kind).stop()
         self._log(kind, "INFO", "stop (simulated)")
 
     def _cmd_inject(self, kind, fault: SimFault):
-        self._device_epoch[kind] += 1
-        self._targets.pop(kind, None)
-        self._target_queued.discard(kind)
-        self._fan(kind).inject(fault)
+        with self._gate:
+            self._invalidate(kind)
+            self._fan(kind).inject(fault)
         self._log(kind, "ERROR" if fault != SimFault.NONE else "INFO", f"fault {fault}", error=fault != SimFault.NONE)
 
     def _cmd_read_once(self, kind):
@@ -556,12 +632,16 @@ class BenchService:
         if reading.valid:
             state["last_valid_at"] = datetime.now(UTC)
 
-    def _cmd_record_start(self, kind, note, parameters=None):
+    def _cmd_record_start(self, kind, note, parameters, epoch):
         if self._record_dir is not None:
-            self._record_error = "bench_record_active"
-            return
-        self._record_state = "starting"
-        self._record_error = ""
+            raise ValueError("bench_record_active")
+        with self._gate:
+            self._session = None
+            self._session_id = ""
+            self._record_events = []
+            self._failed_dir = None
+            self._record_state = "starting"
+            self._record_error = ""
         timestamp = datetime.now(UTC)
         stem = timestamp.strftime("%Y%m%dT%H%M%S%fZ") + "-" + kind.value
         directory = self.root / "bench" / stem
@@ -571,10 +651,10 @@ class BenchService:
                 directory = self.root / "bench" / f"{stem}-{sequence}"
                 sequence += 1
             directory.mkdir(parents=True, exist_ok=False)
-            self._session_id = directory.name
-            self._record_dir = directory
-            self._session = SessionInfo(self._session_id, timestamp, kind, note=note)
-            self._record_events = []
+            with self._gate:
+                self._session_id = directory.name
+                self._record_dir = directory
+                self._session = SessionInfo(self._session_id, timestamp, kind, note=note)
             self._record_context = dict(parameters or {})
             self._session_data = {"session_id": self._session_id, "device": kind.value,
                                   "device_name": ALL_DEVICES[kind].name, "model": ALL_DEVICES[kind].model,
@@ -590,28 +670,28 @@ class BenchService:
             json.dump(self._session_data, self._json, indent=2)
             self._json.flush()
             self._log_stream = (directory / "comm.log").open("w", encoding="utf-8")
-            self._record_state = "recording"
+            with self._gate:
+                if epoch != self._record_epoch or self._closed:
+                    return  # pending stop or shutdown owns finalization
+                self._record_state = "recording"
             self._log(kind, "INFO", "record started")
         except Exception as exc:  # record failures are isolated from the device service
             self._fail_record(exc)
 
     def _cmd_record_stop(self, reason):
-        if self._record_dir is None and self._record_state != "failed":
-            return
         if self._record_dir is None:
-            self._record_state = "idle"
-            self._record_error = ""
             return
         self._record_state = "stopping"
         ended = datetime.now(UTC)
         try:
             self._log(self._session.device, "INFO", f"record stopped: {reason or 'stopped'}")
+            if self._record_dir is None:  # log write failed and finalized
+                return
             self._writer.writerow([ended.isoformat(), self._session_id, self._session.device.value,
                                    "SIMULATED", "", "", "", "", "", "", "", False, reason or "stopped",
                                    "STOPPED", ""])
-            self._csv.flush()
         except Exception as exc:
-            self._record_error = f"{type(exc).__name__}: {exc}"
+            self._record_problem("samples.csv write", exc)
         try:
             if self._json is not None:
                 self._session_data.update(ended_at=ended.isoformat(), stop_reason=reason or "stopped",
@@ -620,40 +700,39 @@ class BenchService:
                 self._json.truncate()
                 json.dump(self._session_data, self._json, indent=2)
         except Exception as exc:
-            self._record_error = f"{type(exc).__name__}: {exc}"
-        self._last_finished_session = self._session_id
-        self._close_record_streams()
-        self._record_dir = None
-        self._record_state = "failed" if self._record_error else "stopped"
+            self._record_problem("session.json write", exc)
+        self._finish_record()
 
     # -- worker --------------------------------------------------------
     def _run(self):
-        while not self._stop.is_set():
-            try:
-                self._run_once()
-            except Exception as exc:  # keep the device service alive after any single failure
-                self._worker_error = f"{type(exc).__name__}: {exc}"
+        try:
+            while not self._stop.is_set():
                 try:
+                    self._run_once()
+                except Exception as exc:
+                    self._worker_error = f"{type(exc).__name__}: {exc}"
                     self._append_log(LogEntry(datetime.now(UTC), DeviceKind.LOGGER, "ERROR",
                                               "worker error: " + self._worker_error, error=True))
-                except Exception:
-                    pass
-                time.sleep(0.05)
+                    self._stop.wait(0.05)
+        finally:
+            self._shutdown()
 
     def _run_once(self):
-        batch = []
-        while len(batch) < 128:
-            try:
-                batch.append(self._commands.get_nowait())
-            except queue.Empty:
+        self._wake.clear()
+        if not self._urgent and self._commands.empty() and not self._stop.is_set():
+            self._wake.wait(0.05)
+        for _ in range(128):
+            command = self._next_command()
+            if command is None:
                 break
-        if not batch:
+            action, args = command
             try:
-                batch.append(self._commands.get(timeout=0.05))
-            except queue.Empty:
-                pass
-        if batch:
-            self._process_batch(batch)
+                getattr(self, f"_cmd_{action}")(*args)
+            except Exception as exc:
+                device = self._command_device(action, args) or DeviceKind.LOGGER
+                self._cmd_reject(device, str(exc))
+        if self._stop.is_set():
+            return
         now = datetime.now(UTC)
         dt = max(0.0, time.monotonic() - self._last_tick)
         self._last_tick = time.monotonic()

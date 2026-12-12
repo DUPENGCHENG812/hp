@@ -6,10 +6,28 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout,
-                               QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
-                               QPushButton, QScrollArea, QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (
+    QComboBox,
+    QDialog,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFormLayout,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMessageBox,
+    QPushButton,
+    QScrollArea,
+    QSplitter,
+    QStackedWidget,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
 
 from hp_atp.bench.models import BenchState, DeviceKind, SimFault
 from hp_atp.bench.service import ALL_DEVICES
@@ -39,6 +57,7 @@ class DeviceBenchDialog(QDialog):
         self.setMinimumSize(860, 500)
         self.service.start()
         self._last_event = {}
+        self._seen_rejection = {}
         self._closed = False
         layout = QVBoxLayout(self)
         warning = QLabel("シミュレーション専用 · 実機制御は無効（プロトコル・安全条件未確認）")
@@ -206,19 +225,19 @@ class DeviceBenchDialog(QDialog):
         w["disabled_reason"].setObjectName("caption")
         layout.addWidget(w["disabled_reason"])
         layout.addStretch(1)
-        w["connect"].clicked.connect(lambda: self.service.connect(kind))
-        w["disconnect"].clicked.connect(lambda: self.service.disconnect(kind))
-        w["read"].clicked.connect(lambda: self.service.read_once(kind))
-        w["apply"].clicked.connect(lambda: self.service.fan_target(kind, w["target"].value()))
-        w["start"].clicked.connect(lambda: self.service.fan_start(kind))
-        w["stop"].clicked.connect(lambda: self.service.fan_stop(kind))
+        w["connect"].clicked.connect(lambda: self._request(w["message"], self.service.connect(kind)))
+        w["disconnect"].clicked.connect(lambda: self._request(w["message"], self.service.disconnect(kind)))
+        w["read"].clicked.connect(lambda: self._request(w["message"], self.service.read_once(kind)))
+        w["apply"].clicked.connect(lambda: self._request(w["message"], self.service.fan_target(kind, w["target"].value())))
+        w["start"].clicked.connect(lambda: self._request(w["message"], self.service.fan_start(kind)))
+        w["stop"].clicked.connect(lambda: self._request(w["message"], self.service.fan_stop(kind)))
         w["continuous_start"].clicked.connect(
-            lambda: self.service.start_continuous(kind, w["period"].value()))
-        w["continuous_stop"].clicked.connect(lambda: self.service.stop_continuous(kind))
-        w["inject"].clicked.connect(lambda: self.service.inject(kind, w["fault"].currentData()))
-        w["recover"].clicked.connect(lambda: self.service.inject(kind, SimFault.NONE))
+            lambda: self._request(w["message"], self.service.start_continuous(kind, w["period"].value())))
+        w["continuous_stop"].clicked.connect(lambda: self._request(w["message"], self.service.stop_continuous(kind)))
+        w["inject"].clicked.connect(lambda: self._request(w["message"], self.service.inject(kind, w["fault"].currentData())))
+        w["recover"].clicked.connect(lambda: self._request(w["message"], self.service.inject(kind, SimFault.NONE)))
         w["record_start"].clicked.connect(lambda: self.start_record(kind, page))
-        w["record_stop"].clicked.connect(lambda: self.service.stop_record("operator"))
+        w["record_stop"].clicked.connect(lambda: self._request(w["message"], self.service.stop_record("operator")))
         w["export_csv"].clicked.connect(lambda: self.export_record(kind, page, "csv"))
         w["export_log"].clicked.connect(lambda: self.export_record(kind, page, "log"))
         w["refresh_sessions"].clicked.connect(lambda: self.refresh_sessions(kind, page))
@@ -260,12 +279,12 @@ class DeviceBenchDialog(QDialog):
         note.setWordWrap(True)
         layout.addWidget(note)
         layout.addStretch(1)
-        self.pboard_connect.clicked.connect(lambda: self.service.connect(DeviceKind.PBOARD))
-        self.pboard_disconnect.clicked.connect(lambda: self.service.disconnect(DeviceKind.PBOARD))
-        self.pboard_identify.clicked.connect(lambda: self.service.read_once(DeviceKind.PBOARD))
+        self.pboard_connect.clicked.connect(lambda: self._request(self.pboard_port_label, self.service.connect(DeviceKind.PBOARD)))
+        self.pboard_disconnect.clicked.connect(lambda: self._request(self.pboard_port_label, self.service.disconnect(DeviceKind.PBOARD)))
+        self.pboard_identify.clicked.connect(lambda: self._request(self.pboard_port_label, self.service.read_once(DeviceKind.PBOARD)))
         self.pboard_ports.clicked.connect(self.scan_serial_ports)
         self.pboard_send.clicked.connect(
-            lambda: self.service.pboard_request(self.pboard_command.text().strip() or "SIM:READ"))
+            lambda: self._request(self.pboard_port_label, self.service.pboard_request(self.pboard_command.text().strip() or "SIM:READ")))
         return page
 
     def flow_panel(self):
@@ -331,6 +350,17 @@ class DeviceBenchDialog(QDialog):
         self.open_connections_button.clicked.connect(
             lambda: self.open_connections and self.open_connections())
         return page
+
+    @staticmethod
+    def _request(label, accepted):
+        if not accepted:
+            label.setText("要求を送信できませんでした（キュー満杯またはサービス終了）。")
+
+    def _show_rejection(self, kind, label):
+        rejection = self.service.last_rejection(kind)
+        if rejection and rejection != self._seen_rejection.get(kind):
+            self._seen_rejection[kind] = rejection
+            label.setText(f"要求拒否: {rejection[1]}")
 
     # -- records -------------------------------------------------------
     def _sessions(self, kind):
@@ -447,8 +477,10 @@ class DeviceBenchDialog(QDialog):
         kind = self._kind_of(item)
         if kind in self.fan_pages:
             self.refresh_fan(kind, snapshots, logs)
+            self._show_rejection(kind, self.fan_pages[kind].w["message"])
         elif kind == DeviceKind.PBOARD:
             device = snapshots.get(DeviceKind.PBOARD)
+            self._show_rejection(kind, self.pboard_port_label)
             self.pboard_state.setText(STATE_TEXT.get(device.state, "未接続") if device else "未接続")
             blocked = bool(self.service._blocked_reason)
             self.pboard_connect.setEnabled(not blocked and not (device and device.connected))
@@ -625,15 +657,25 @@ class DeviceBenchDialog(QDialog):
 
     def _shutdown(self):
         if self._closed:
-            return
+            return True
+        try:
+            self.service.close()
+        except TimeoutError:
+            QMessageBox.warning(self, "終了待ち", "サービス終了処理中です。再度閉じてください。")
+            return False
         self._closed = True
         self.timer.stop()
-        self.service.close()
+        status = self.service.record_status()
+        if status["state"] == "failed":
+            QMessageBox.warning(self, "記録失敗", status["error"])
+        return True
 
     def reject(self):
-        self._shutdown()
-        super().reject()
+        if self._shutdown():
+            super().reject()
 
     def closeEvent(self, event):  # noqa: N802 - Qt API
-        self._shutdown()
-        super().closeEvent(event)
+        if self._shutdown():
+            super().closeEvent(event)
+        else:
+            event.ignore()

@@ -2,6 +2,7 @@
 
 import csv
 import json
+import threading
 import time
 
 import pytest
@@ -746,6 +747,7 @@ def test_pboard_connect_is_rejected_when_blocked(bench):
     pump(0.3)
     assert bench.pboard_connected is False
     assert any("blocked" in item.text for item in bench.snapshot()[1])
+    assert "blocked" in bench.last_rejection(DeviceKind.PBOARD)[1]
 
 
 def test_latest_target_wins_and_is_sent_once(bench):
@@ -865,3 +867,218 @@ def test_gui_shows_independent_fan_readings(tmp_path):
     finally:
         dialog.close()
         app.processEvents()
+
+
+SA, EA = DeviceKind.SA_FAN, DeviceKind.EA_FAN
+
+
+@pytest.mark.parametrize("depth", [128, 2048])
+def test_priority_stop(tmp_path, depth):
+    service = BenchService(tmp_path)
+    fan = service.fans[SA]
+    fan.connect()
+    if depth == 2048:
+        fan.start()
+    for _ in range(depth):
+        assert service.fan_start(SA)
+    accepted = service.fan_stop(SA)
+    service._run_once()
+    first = fan.run_requested
+    while not service._commands.empty():
+        service._run_once()
+    assert (accepted, first, fan.run_requested) == (True, False, False)
+
+
+def test_priority_fault(tmp_path):
+    service = BenchService(tmp_path)
+    service.inject(SA, SimFault.TIMEOUT)
+    service.fan_stop(SA)
+    service._run_once()
+    assert service.fans[SA].fault == SimFault.TIMEOUT
+    assert service.fans[SA].timeouts == 1
+
+
+def test_priority_record_cancel(tmp_path):
+    service = BenchService(tmp_path)
+    service.start_record(SA)
+    service.stop_record()
+    service._run_once()
+    try:
+        assert service.record_status()["state"] in ("idle", "stopped")
+        assert service.record_directory() is None
+    finally:
+        service.close()
+
+
+@pytest.mark.parametrize("operation", ["close", "flush"])
+def test_priority_finalize(tmp_path, operation, monkeypatch):
+    service = BenchService(tmp_path)
+    service.start_record(SA)
+    service._run_once()
+    streams = service._csv, service._json, service._log_stream
+    original = getattr(service._json, operation)
+
+    def fail():
+        original()
+        raise OSError("injected " + operation)
+
+    monkeypatch.setattr(service._json, operation, fail)
+    service.stop_record()
+    service._run_once()
+    status = service.record_status()
+    assert status["state"] == "failed"
+    assert "injected " + operation in status["error"]
+    assert not status["last_session"]
+    assert all(stream.closed for stream in streams)
+    service.start_record(EA)
+    service._run_once()
+    service.close()
+    assert service.record_status()["state"] == "stopped"
+
+
+def test_stop_reset_order_and_diagnostics(tmp_path):
+    service = BenchService(tmp_path)
+    fan = service.fans[SA]
+    fan.connect()
+    service.fan_start(SA)
+    service.inject(SA, SimFault.TIMEOUT)
+    service.read_once(SA)
+    service.fan_stop(SA)
+    service._run_once()
+    assert fan.fault == SimFault.TIMEOUT
+    assert service.snapshot()[0][SA].reads == 1
+    service.connect(SA)
+    service.fan_stop(SA)
+    service._run_once()
+    assert fan.fault == SimFault.TIMEOUT
+    service.fan_start(SA)
+    service.inject(SA, SimFault.NONE)
+    service.fan_stop(SA)
+    service._run_once()
+    assert fan.connected and not fan.run_requested and fan.fault == SimFault.NONE
+    service.inject(SA, SimFault.NONE)
+    service.inject(SA, SimFault.FAULT)
+    service.fan_stop(SA)
+    service._run_once()
+    assert fan.fault == SimFault.FAULT
+
+
+def test_simultaneous_fans_and_global_stop(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    service = BenchService(tmp_path)
+    for fan in service.fans.values():
+        fan.connect()
+    barrier = threading.Barrier(2, timeout=5)
+
+    def submit(kind):
+        barrier.wait()
+        if kind == SA:
+            for _ in range(150):
+                assert service.fan_start(SA)
+                assert service.fan_stop(SA)
+        else:
+            assert service.fan_target(EA, 650)
+            assert service.fan_start(EA)
+            assert service.start_continuous(EA)
+
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(submit, (SA, EA)))
+    while not service._commands.empty():
+        service._run_once()
+    assert not service.fans[SA].run_requested
+    assert service.fans[EA].run_requested and service.fans[EA].target == 650
+    assert service.snapshot()[0][EA].continuous
+    service.fan_start(SA)
+    service.stop_all()
+    service._run_once()
+    assert not any(fan.run_requested for fan in service.fans.values())
+    assert not service.snapshot()[0][EA].continuous
+    service.fan_start(SA)
+    service._run_once()
+    assert service.fans[SA].run_requested
+
+
+def test_stop_preempts_in_progress_batch(tmp_path, monkeypatch):
+    service = BenchService(tmp_path)
+    service.fans[SA].connect()
+    service.read_once(EA)
+    service.fan_start(SA)
+    monkeypatch.setattr(service, "_cmd_read_once", lambda kind: service.fan_stop(SA))
+    service._run_once()
+    assert not service.fans[SA].run_requested
+    assert not any(entry.text == "start (simulated)" for entry in service.snapshot()[1])
+
+
+def test_record_cancel_during_open(bench, monkeypatch):
+    from pathlib import Path
+
+    opening, resume = threading.Event(), threading.Event()
+    original = Path.open
+
+    def gated_open(path, *args, **kwargs):
+        if path.name == "session.json":
+            opening.set()
+            assert resume.wait(5)
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", gated_open)
+    assert bench.start_record(SA)
+    try:
+        assert opening.wait(5)
+        assert bench.record_status()["state"] == "starting"
+        assert bench.stop_record("cancel")
+    finally:
+        resume.set()
+    assert wait_until(lambda: bench.record_status()["state"] == "stopped")
+    assert not any(entry.text == "record started" for entry in bench.snapshot()[1])
+    assert bench.record_directory() is None
+    assert bench.connect(EA)
+    assert wait_until(lambda: snapshot(bench, EA).connected)
+
+
+def test_record_last_intent_and_full_queue(tmp_path):
+    service = BenchService(tmp_path)
+    for _ in range(130):
+        assert service.start_record(SA)
+        assert service.stop_record()
+    assert service.start_record(EA)
+    while not service._commands.empty():
+        service._run_once()
+    assert service.record_status()["state"] == "recording"
+    assert service.session().device == EA
+    assert len(list((tmp_path / "bench").iterdir())) == 1
+    for _ in range(2048):
+        assert service.read_once(SA)
+    assert not service.fan_start(SA)
+    assert service.stop_record()
+    service._run_once()
+    assert service.record_status()["state"] == "stopped"
+    service.close()
+    assert not service.fan_start(SA)
+    assert not service.start_record(EA)
+    service.start()
+    assert service._thread is None
+
+
+def test_gui_submission_rejection_and_close(bench, monkeypatch):
+    from hp_atp.communication.profiles import ConnectionProfiles
+    from hp_atp.gui.device_bench import DeviceBenchDialog
+
+    app = QApplication.instance() or QApplication([])
+    dialog = DeviceBenchDialog(lambda key: key, bench, ConnectionProfiles())
+    dialog.devices.setCurrentRow(0)
+    page = dialog.fan_pages[SA].w
+    monkeypatch.setattr(bench, "fan_stop", lambda kind: False)
+    page["stop"].click()
+    assert "送信できません" in page["message"].text()
+    bench.fan_start(SA)
+    assert wait_until(lambda: bench.last_rejection(SA))
+    dialog.refresh()
+    assert "bench_not_connected" in page["message"].text()
+    bench.start_record(SA)
+    assert wait_until(lambda: bench.record_status()["state"] == "recording")
+    dialog.close()
+    app.processEvents()
+    assert bench._thread is None and not dialog.timer.isActive()
+    assert bench.record_status()["state"] == "stopped"
