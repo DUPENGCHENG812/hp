@@ -201,3 +201,12 @@ $env:QT_QPA_PLATFORM="offscreen"
 
 - `scripts/phase3j-screenshots.py` 从 `hp_atp/locales/<lang>.json` 加载正式翻译，使用 Fusion + `gui/theme`，默认日语，支持 `--language zh/en`。
 - 截图场景：主界面、SA/EA 运行、通信故障锁存、恢复后等待启动、冻结、趋势、P板、流量计、Logger、历史导出、互斥禁用、Logger 调试。
+
+## 第三轮维护补充
+
+- 调度：`BenchService._process_batch` 先执行安全命令，再执行普通命令；`_device_epoch` 按设备推进。
+- 记录失败：`BenchService.record_status()` 返回 `state/error/last_session`；GUI `refresh_fan` 直接展示。
+- 记录文件句柄由 `_close_record_streams()` 统一关闭；`_fail_record()` 保留部分数据并记录错误。
+- 手动流量电压：`BenchService.set_flow_voltage(voltage)`；`None` 清除手动值并回到标定中点。
+- 本地化：`DeviceBenchDialog._localize()` 遍历 QLabel/QPushButton/QComboBox，用 `tr_key` 翻译；新增键值在 `src/hp_atp/locales/{ja,zh,en}.json`。
+- 小屏：风扇页使用 `QScrollArea`，DPI 脚本对按钮/标签做滚动后可达和文字高度检查。

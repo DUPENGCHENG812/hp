@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from PySide6.QtCore import QPoint
-from PySide6.QtWidgets import QApplication, QPushButton
+from PySide6.QtWidgets import QAbstractScrollArea, QApplication, QLabel, QPushButton
 
 from hp_atp.bench import BenchService, DeviceKind
 from hp_atp.communication.profiles import ConnectionProfiles
@@ -36,17 +36,38 @@ def main():
             page = dialog.fan_pages[DeviceKind.SA_FAN]
             result = {"width": width, "height": height, "dpi": dpi,
                       "window": [dialog.width(), dialog.height()], "buttons": {}}
+            def within(widget):
+                top_left = widget.mapTo(dialog, QPoint(0, 0))
+                bottom_right = widget.mapTo(dialog, QPoint(widget.width() - 1, widget.height() - 1))
+                return widget.isVisibleTo(dialog) and top_left.x() >= 0 and top_left.y() >= 0 \
+                    and bottom_right.x() < dialog.width() and bottom_right.y() < dialog.height()
+
+            def scroll_to(widget):
+                parent = widget.parentWidget()
+                while parent is not None:
+                    if isinstance(parent, QAbstractScrollArea):
+                        parent.ensureWidgetVisible(widget)
+                        app.processEvents()
+                        return within(widget)
+                    parent = parent.parentWidget()
+                return False
+
             for key, button in page.w.items():
                 if not isinstance(button, QPushButton):
                     continue
-                top_left = button.mapTo(dialog, QPoint(0, 0))
-                bottom_right = button.mapTo(dialog, QPoint(button.width() - 1, button.height() - 1))
-                visible = button.isVisibleTo(dialog) and top_left.x() >= 0 and top_left.y() >= 0 \
-                    and bottom_right.x() < dialog.width() and bottom_right.y() < dialog.height()
+                visible = within(button) or scroll_to(button)
                 fits = button.width() >= button.fontMetrics().horizontalAdvance(button.text()) + 4
                 result["buttons"][key] = {"visible": visible, "text_fits": fits}
                 if not visible or not fits:
                     report["failures"].append(f"{width}x{height}:{key}")
+            labels = [label for label in page.findChildren(QLabel) if label.isVisibleTo(dialog)]
+            result["labels_checked"] = len(labels)
+            for label in labels:
+                if not label.text():
+                    continue
+                minimum = max(label.sizeHint().height(), label.fontMetrics().height())
+                if label.height() + 1 < minimum:
+                    report["failures"].append(f"{width}x{height}:label_height:{label.text()[:20]}")
             result["log_height"] = dialog.log.height()
             result["trend_height"] = dialog.trend.height()
             if dialog.log.height() < 80 or dialog.trend.height() < 120:

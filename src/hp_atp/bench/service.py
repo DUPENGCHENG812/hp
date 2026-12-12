@@ -1,4 +1,4 @@
-﻿"""Background device bench session: simulation-first, no real control writes."""
+"""Background device bench session: simulation-first, no real control writes."""
 
 import csv
 import json
@@ -6,6 +6,7 @@ import logging
 import queue
 import threading
 import time
+from math import isfinite
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -256,7 +257,7 @@ class BenchService:
         self.pboard_connected = False
         self.devices = ALL_DEVICES
         self._lock = threading.RLock()
-        self._commands = queue.Queue()
+        self._commands = queue.Queue(maxsize=2048)
         self._snapshots = {kind: DeviceSnapshot(kind, BenchState.DISCONNECTED) for kind in ALL_DEVICES}
         self._logs = []
         self._thread = None
@@ -269,16 +270,25 @@ class BenchService:
         self._log_stream = None
         self._last_tick = time.monotonic()
         self._session_id = ""
-        self._epoch = 0
+        self._block_epoch = 0
+        self._device_epoch = {kind: 0 for kind in ALL_DEVICES}
         self._targets = {}
+        self._target_queued = set()
+        self._dropped_requests = 0
         self._record_events = []
         self._record_context = {}
+        self._record_state = "idle"
+        self._record_error = ""
+        self._failed_dir = None
+        self._last_finished_session = None
         self._closed = False
         self._reads = {kind: {"continuous": False, "period_s": 1.0, "last": 0.0,
                               "interval_s": None, "count": 0, "last_valid_at": None}
                        for kind in FAN_SPECS}
         self._last_sample = 0.0
         self._flow = {"voltage": None, "value": None, "updated": None, "valid": False}
+        self._flow_manual_voltage = None
+        self._worker_error = ""
         self._meter = {"voltage": None, "current": None, "power": None, "updated": None, "valid": False}
 
     # -- lifecycle -----------------------------------------------------
@@ -302,15 +312,25 @@ class BenchService:
     def set_blocked_reason(self, reason):
         reason = str(reason or "")
         if reason != self._blocked_reason:
-            self._epoch += 1
+            self._block_epoch += 1
         self._blocked_reason = reason
         if reason:
             self._targets.clear()
+            self._target_queued.clear()
             for state in self._reads.values():
                 state["continuous"] = False
 
-    def _submit(self, action, *args):
-        self._commands.put((action, args, self._epoch))
+    def _submit(self, action, *args, safety=False):
+        device = args[0] if args and isinstance(args[0], DeviceKind) else None
+        command = (action, args, self._device_epoch.get(device, 0), self._block_epoch)
+        try:
+            if safety:
+                self._commands.put(command, timeout=0.2)
+            else:
+                self._commands.put_nowait(command)
+        except queue.Full:
+            self._dropped_requests += 1
+            return False
         return True
 
     # -- commands ------------------------------------------------------
@@ -318,20 +338,26 @@ class BenchService:
         return self._submit("connect", kind)
 
     def disconnect(self, kind: DeviceKind):
-        return self._submit("disconnect", kind)
+        return self._submit("disconnect", kind, safety=True)
 
     def fan_target(self, kind: DeviceKind, rpm: float):
         self._targets[kind] = float(rpm)
-        return self._submit("target", kind)
+        if kind in self._target_queued:
+            return True
+        self._target_queued.add(kind)
+        submitted = self._submit("target", kind)
+        if not submitted:
+            self._target_queued.discard(kind)
+        return submitted
 
     def fan_start(self, kind: DeviceKind):
         return self._submit("start", kind)
 
     def fan_stop(self, kind: DeviceKind):
-        return self._submit("stop", kind)
+        return self._submit("stop", kind, safety=True)
 
     def inject(self, kind: DeviceKind, fault: SimFault):
-        return self._submit("inject", kind, fault)
+        return self._submit("inject", kind, fault, safety=fault == SimFault.NONE)
 
     def read_once(self, kind: DeviceKind):
         return self._submit("read_once", kind)
@@ -343,7 +369,7 @@ class BenchService:
         return self._submit("record_start", kind, note, parameters or {})
 
     def stop_record(self, reason=""):
-        return self._submit("record_stop", reason)
+        return self._submit("record_stop", reason, safety=True)
 
     def start_continuous(self, kind: DeviceKind, period_s=1.0):
         return self._submit("continuous_start", kind, float(period_s))
@@ -362,26 +388,77 @@ class BenchService:
     def record_directory(self):
         return self._record_dir
 
+    def record_status(self):
+        return {"state": self._record_state, "session_id": self._session_id,
+                "device": self._session.device.value if self._session else "",
+                "error": self._record_error, "directory": str(self._record_dir or self._failed_dir or ""),
+                "last_session": self._last_finished_session,
+                "events": len(self._record_events), "dropped": self._dropped_requests}
+
+    def _close_record_streams(self):
+        for stream in (self._csv, self._json, self._log_stream):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+        self._csv = self._json = self._log_stream = None
+
+    def _fail_record(self, exc):
+        self._record_state = "failed"
+        self._record_error = f"{type(exc).__name__}: {exc}"
+        self._failed_dir = self._record_dir
+        self._close_record_streams()
+        self._record_dir = None
+        try:
+            self._append_log(LogEntry(datetime.now(UTC), DeviceKind.LOGGER, "ERROR",
+                                      "record failed: " + self._record_error, error=True))
+        except Exception:
+            pass
+
     def _handle(self, command):
         if not command:
             return
-        action, args, epoch = command
-        if self._blocked_reason:
-            allowed = action in ("stop", "disconnect", "record_stop") or (
-                action == "inject" and len(args) > 1 and args[1] == SimFault.NONE)
-            if not allowed:
-                device = args[0] if args and isinstance(args[0], DeviceKind) else DeviceKind.LOGGER
-                self._log(device, "ERROR", "blocked: " + self._blocked_reason, error=True)
-                return
-        if epoch != self._epoch and action not in ("stop", "disconnect", "record_stop"):
-            device = args[0] if args and isinstance(args[0], DeviceKind) else DeviceKind.LOGGER
-            self._log(device, "ERROR", "stale request dropped", error=True)
+        action, args, device_epoch, block_epoch = command
+        safety = action in ("stop", "disconnect", "record_stop") or (
+            action == "inject" and len(args) > 1 and args[1] == SimFault.NONE)
+        device = args[0] if args and isinstance(args[0], DeviceKind) else None
+        if action == "target":
+            self._target_queued.discard(device)
+        if self._blocked_reason and not safety:
+            target = device or DeviceKind.LOGGER
+            self._log(target, "ERROR", "blocked: " + self._blocked_reason, error=True)
+            return
+        if block_epoch != self._block_epoch and not safety:
+            self._log(device or DeviceKind.LOGGER, "ERROR", "stale request dropped (block epoch)", error=True)
+            return
+        if device is not None and not safety and device_epoch != self._device_epoch[device]:
+            self._log(device, "ERROR", "stale request dropped (device epoch)", error=True)
             return
         try:
             getattr(self, f"_cmd_{action}")(*args)
         except (OSError, ValueError, TimeoutError) as exc:
-            device = args[0] if args and isinstance(args[0], DeviceKind) else DeviceKind.LOGGER
-            self._log(device, "ERROR", str(exc), error=True)
+            self._log(device or DeviceKind.LOGGER, "ERROR", str(exc), error=True)
+
+    def _process_batch(self, batch):
+        stopped = {args[0] for action, args, device_epoch, block_epoch in batch
+                   if action in ("stop", "disconnect") and args and isinstance(args[0], DeviceKind)}
+        safety, normal = [], []
+        for command in batch:
+            action, args, device_epoch, block_epoch = command
+            is_safety = action in ("stop", "disconnect", "record_stop") or (
+                action == "inject" and len(args) > 1 and args[1] == SimFault.NONE)
+            if is_safety:
+                safety.append(command)
+            elif args and isinstance(args[0], DeviceKind) and args[0] in stopped:
+                if action == "target":
+                    self._target_queued.discard(args[0])
+                    self._targets.pop(args[0], None)
+                self._log(args[0], "ERROR", "superseded by stop", error=True)
+            else:
+                normal.append(command)
+        for command in safety + normal:
+            self._handle(command)
 
     def _fan(self, kind):
         if kind not in self.fans:
@@ -403,8 +480,9 @@ class BenchService:
             raise ValueError("bench_integration_only")
 
     def _cmd_disconnect(self, kind: DeviceKind):
-        self._epoch += 1
+        self._device_epoch[kind] += 1
         self._targets.pop(kind, None)
+        self._target_queued.discard(kind)
         if kind in self.fans:
             self._fan(kind).disconnect()
             self._log(kind, "INFO", "disconnected")
@@ -425,14 +503,16 @@ class BenchService:
         self._log(kind, "INFO", "start (simulated)")
 
     def _cmd_stop(self, kind):
-        self._epoch += 1
+        self._device_epoch[kind] += 1
         self._targets.pop(kind, None)
+        self._target_queued.discard(kind)
         self._fan(kind).stop()
         self._log(kind, "INFO", "stop (simulated)")
 
     def _cmd_inject(self, kind, fault: SimFault):
-        self._epoch += 1
+        self._device_epoch[kind] += 1
         self._targets.pop(kind, None)
+        self._target_queued.discard(kind)
         self._fan(kind).inject(fault)
         self._log(kind, "ERROR" if fault != SimFault.NONE else "INFO", f"fault {fault}", error=fault != SimFault.NONE)
 
@@ -478,154 +558,230 @@ class BenchService:
 
     def _cmd_record_start(self, kind, note, parameters=None):
         if self._record_dir is not None:
-            raise ValueError("bench_record_active")
+            self._record_error = "bench_record_active"
+            return
+        self._record_state = "starting"
+        self._record_error = ""
         timestamp = datetime.now(UTC)
         stem = timestamp.strftime("%Y%m%dT%H%M%S%fZ") + "-" + kind.value
         directory = self.root / "bench" / stem
         sequence = 1
-        while directory.exists():
-            directory = self.root / "bench" / f"{stem}-{sequence}"
-            sequence += 1
-        directory.mkdir(parents=True, exist_ok=False)
-        self._session_id = directory.name
-        self._record_dir = directory
-        self._session = SessionInfo(self._session_id, timestamp, kind, note=note)
-        self._record_events = []
-        self._record_context = dict(parameters or {})
-        self._session_data = {"session_id": self._session_id, "device": kind.value, "device_name": ALL_DEVICES[kind].name,
-                              "model": ALL_DEVICES[kind].model, "mode": "SIMULATION",
-                              "config_version": "phase3j-bench-1", "started_at": timestamp.isoformat(),
-                              "note": note, "parameters": self._record_context, "events": self._record_events}
-        self._csv = (directory / "samples.csv").open("w", encoding="utf-8", newline="")
-        self._writer = csv.writer(self._csv)
-        self._writer.writerow(["timestamp", "session_id", "device", "source", "target", "sent", "ack",
-                               "feedback", "airflow_m3h", "unit", "response_ms", "valid", "reason", "state", "note"])
-        self._json = (directory / "session.json").open("w", encoding="utf-8")
-        json.dump(self._session_data, self._json, indent=2)
-        self._json.flush()
-        self._log_stream = (directory / "comm.log").open("w", encoding="utf-8")
-        self._log(kind, "INFO", "record started")
+        try:
+            while directory.exists():
+                directory = self.root / "bench" / f"{stem}-{sequence}"
+                sequence += 1
+            directory.mkdir(parents=True, exist_ok=False)
+            self._session_id = directory.name
+            self._record_dir = directory
+            self._session = SessionInfo(self._session_id, timestamp, kind, note=note)
+            self._record_events = []
+            self._record_context = dict(parameters or {})
+            self._session_data = {"session_id": self._session_id, "device": kind.value,
+                                  "device_name": ALL_DEVICES[kind].name, "model": ALL_DEVICES[kind].model,
+                                  "mode": "SIMULATION", "config_version": "phase3j-bench-1",
+                                  "started_at": timestamp.isoformat(), "note": note,
+                                  "parameters": self._record_context, "events": self._record_events}
+            self._csv = (directory / "samples.csv").open("w", encoding="utf-8", newline="")
+            self._writer = csv.writer(self._csv)
+            self._writer.writerow(["timestamp", "session_id", "device", "source", "target", "sent", "ack",
+                                   "feedback", "airflow_m3h", "unit", "response_ms", "valid", "reason",
+                                   "state", "note"])
+            self._json = (directory / "session.json").open("w", encoding="utf-8")
+            json.dump(self._session_data, self._json, indent=2)
+            self._json.flush()
+            self._log_stream = (directory / "comm.log").open("w", encoding="utf-8")
+            self._record_state = "recording"
+            self._log(kind, "INFO", "record started")
+        except Exception as exc:  # record failures are isolated from the device service
+            self._fail_record(exc)
 
     def _cmd_record_stop(self, reason):
-        if self._record_dir is None:
+        if self._record_dir is None and self._record_state != "failed":
             return
+        if self._record_dir is None:
+            self._record_state = "idle"
+            self._record_error = ""
+            return
+        self._record_state = "stopping"
         ended = datetime.now(UTC)
-        self._log(self._session.device, "INFO", f"record stopped: {reason or 'stopped'}")
-        self._writer.writerow([ended.isoformat(), self._session_id, self._session.device.value,
-                               "SIMULATED", "", "", "", "", "", "", "", False, reason or "stopped", "STOPPED", ""])
-        for stream in (self._csv, self._log_stream):
-            if stream is not None:
-                stream.close()
-        if self._json is not None:
-            self._session_data.update(ended_at=ended.isoformat(), stop_reason=reason or "stopped",
-                                      events=self._record_events)
-            self._json.seek(0)
-            self._json.truncate()
-            json.dump(self._session_data, self._json, indent=2)
-            self._json.close()
-        self._csv = self._json = self._log_stream = None
+        try:
+            self._log(self._session.device, "INFO", f"record stopped: {reason or 'stopped'}")
+            self._writer.writerow([ended.isoformat(), self._session_id, self._session.device.value,
+                                   "SIMULATED", "", "", "", "", "", "", "", False, reason or "stopped",
+                                   "STOPPED", ""])
+            self._csv.flush()
+        except Exception as exc:
+            self._record_error = f"{type(exc).__name__}: {exc}"
+        try:
+            if self._json is not None:
+                self._session_data.update(ended_at=ended.isoformat(), stop_reason=reason or "stopped",
+                                          events=self._record_events)
+                self._json.seek(0)
+                self._json.truncate()
+                json.dump(self._session_data, self._json, indent=2)
+        except Exception as exc:
+            self._record_error = f"{type(exc).__name__}: {exc}"
+        self._last_finished_session = self._session_id
+        self._close_record_streams()
         self._record_dir = None
+        self._record_state = "failed" if self._record_error else "stopped"
 
     # -- worker --------------------------------------------------------
     def _run(self):
         while not self._stop.is_set():
             try:
-                command = self._commands.get(timeout=0.05)
+                self._run_once()
+            except Exception as exc:  # keep the device service alive after any single failure
+                self._worker_error = f"{type(exc).__name__}: {exc}"
+                try:
+                    self._append_log(LogEntry(datetime.now(UTC), DeviceKind.LOGGER, "ERROR",
+                                              "worker error: " + self._worker_error, error=True))
+                except Exception:
+                    pass
+                time.sleep(0.05)
+
+    def _run_once(self):
+        batch = []
+        while len(batch) < 128:
+            try:
+                batch.append(self._commands.get_nowait())
             except queue.Empty:
-                command = None
-            self._handle(command)
-            now = datetime.now(UTC)
-            dt = max(0.0, time.monotonic() - self._last_tick)
-            self._last_tick = time.monotonic()
-            with self._lock:
-                for kind, fan in self.fans.items():
-                    fan.tick(min(dt, 0.2), now)
-                    formula, rpm_range = self.airflow_provider(kind)
-                    airflow = None
-                    reason = ""
-                    reading = fan.reading()
-                    if reading.valid and formula is not None and reading.feedback_rpm is not None:
-                        try:
-                            airflow = airflow_value(formula, reading.feedback_rpm, rpm_range)
-                        except (ValueError, ArithmeticError) as exc:
-                            reason = str(exc) if str(exc).startswith("airflow_") else "airflow_invalid"
-                    reading = fan.reading(airflow, reason)
-                    read_state = self._reads[kind]
-                    if read_state["continuous"] and time.monotonic() - read_state["last"] >= read_state["period_s"]:
-                        self._record_read(kind, reading)
-                        self._log(kind, "RX", f"continuous read {reading.feedback_rpm if reading.feedback_rpm is not None else '—'} rpm",
-                                  detail=f"{read_state['period_s']:g}s")
-                    self._snapshots[kind] = DeviceSnapshot(
-                        kind, reading.state, connected=fan.connected,
-                        identified=fan.identified, response_ms=fan.response_ms,
-                        timeouts=fan.timeouts, errors=fan.errors, last_error=fan.last_error,
-                        last_communication=fan.last_success, fan=reading,
-                        reads=read_state["count"], last_valid_at=read_state["last_valid_at"],
-                        read_period_s=read_state["period_s"], read_interval_s=read_state["interval_s"],
-                        continuous=read_state["continuous"], note="シミュレーター")
-                self._snapshots[DeviceKind.PBOARD] = DeviceSnapshot(
-                    DeviceKind.PBOARD, BenchState.IDENTIFIED if self.pboard_connected else BenchState.DISCONNECTED,
-                    connected=self.pboard_connected, identified=self.pboard_connected,
-                    note="実プロトコル未確認 · シミュレーターのみ")
-                self._update_analog(now)
-                self._snapshots[DeviceKind.FLOW] = DeviceSnapshot(
-                    DeviceKind.FLOW, BenchState.SIMULATION_ONLY if self._flow["valid"] else BenchState.UNCONFIGURED,
-                    connected=bool(self._flow["valid"]), identified=bool(self._flow["valid"]),
-                    last_communication=self._flow["updated"], serial=dict(self._flow),
-                    note="Logger 経由 · シミュレーション値")
-                self._snapshots[DeviceKind.METER] = DeviceSnapshot(
-                    DeviceKind.METER, BenchState.SIMULATION_ONLY,
-                    serial=dict(self._meter), note="既存 FC04 診断 · 模擬測定値")
-                status = dict(self.logger_status() or {})
-                self._snapshots[DeviceKind.LOGGER] = DeviceSnapshot(
-                    DeviceKind.LOGGER, BenchState.CONNECTED if status.get("connected") else BenchState.DISCONNECTED,
-                    connected=bool(status.get("connected")), identified=bool(status.get("connected")),
-                    serial=status, note="既存 Logger デバッグ/取得を再利用")
-            if time.monotonic() - self._last_sample >= 0.2:
-                self._last_sample = time.monotonic()
-                self._sample_record(now)
+                break
+        if not batch:
+            try:
+                batch.append(self._commands.get(timeout=0.05))
+            except queue.Empty:
+                pass
+        if batch:
+            self._process_batch(batch)
+        now = datetime.now(UTC)
+        dt = max(0.0, time.monotonic() - self._last_tick)
+        self._last_tick = time.monotonic()
+        with self._lock:
+            for kind, fan in self.fans.items():
+                fan.tick(min(dt, 0.2), now)
+                formula, rpm_range = self.airflow_provider(kind)
+                airflow = None
+                reason = ""
+                reading = fan.reading()
+                if reading.valid and formula is not None and reading.feedback_rpm is not None:
+                    try:
+                        airflow = airflow_value(formula, reading.feedback_rpm, rpm_range)
+                    except (ValueError, ArithmeticError) as exc:
+                        reason = str(exc) if str(exc).startswith("airflow_") else "airflow_invalid"
+                reading = fan.reading(airflow, reason)
+                read_state = self._reads[kind]
+                if read_state["continuous"] and time.monotonic() - read_state["last"] >= read_state["period_s"]:
+                    self._record_read(kind, reading)
+                    self._log(kind, "RX",
+                              f"continuous read {reading.feedback_rpm if reading.feedback_rpm is not None else '—'} rpm",
+                              detail=f"{read_state['period_s']:g}s")
+                self._snapshots[kind] = DeviceSnapshot(
+                    kind, reading.state, connected=fan.connected,
+                    identified=fan.identified, response_ms=fan.response_ms,
+                    timeouts=fan.timeouts, errors=fan.errors, last_error=fan.last_error,
+                    last_communication=fan.last_success, fan=reading,
+                    reads=read_state["count"], last_valid_at=read_state["last_valid_at"],
+                    read_period_s=read_state["period_s"], read_interval_s=read_state["interval_s"],
+                    continuous=read_state["continuous"], note="シミュレーター")
+            self._snapshots[DeviceKind.PBOARD] = DeviceSnapshot(
+                DeviceKind.PBOARD, BenchState.IDENTIFIED if self.pboard_connected else BenchState.DISCONNECTED,
+                connected=self.pboard_connected, identified=self.pboard_connected,
+                note="実プロトコル未確認 · シミュレーターのみ")
+            self._update_analog(now)
+            self._snapshots[DeviceKind.FLOW] = DeviceSnapshot(
+                DeviceKind.FLOW, BenchState.SIMULATION_ONLY if self._flow["valid"] else BenchState.UNCONFIGURED,
+                connected=bool(self._flow["valid"]), identified=bool(self._flow["valid"]),
+                last_communication=self._flow["updated"], serial=dict(self._flow),
+                note="Logger 経由 · シミュレーション値")
+            self._snapshots[DeviceKind.METER] = DeviceSnapshot(
+                DeviceKind.METER, BenchState.SIMULATION_ONLY,
+                serial=dict(self._meter), note="既存 FC04 診断 · 模擬測定値")
+            status = dict(self.logger_status() or {})
+            self._snapshots[DeviceKind.LOGGER] = DeviceSnapshot(
+                DeviceKind.LOGGER, BenchState.CONNECTED if status.get("connected") else BenchState.DISCONNECTED,
+                connected=bool(status.get("connected")), identified=bool(status.get("connected")),
+                serial=status, note="既存 Logger デバッグ/取得を再利用")
+        if time.monotonic() - self._last_sample >= 0.2:
+            self._last_sample = time.monotonic()
+            self._sample_record(now)
 
     def _update_analog(self, now):
         flow = getattr(self.profiles, "flow", None) if self.profiles is not None else None
         if flow is not None and flow.channel and flow.low_flow is not None and flow.high_flow is not None:
-            voltage = flow.low_v + (flow.high_v - flow.low_v) * 0.5
-            value = flow.low_flow + (flow.high_flow - flow.low_flow) * 0.5
-            self._flow.update(voltage=voltage, value=value, updated=now, valid=True, unit=flow.unit,
+            voltage = self._flow_manual_voltage
+            if voltage is None:
+                voltage = flow.low_v + (flow.high_v - flow.low_v) * 0.5
+            in_range = flow.low_v <= voltage <= flow.high_v
+            ratio = (voltage - flow.low_v) / (flow.high_v - flow.low_v) if flow.high_v != flow.low_v else 0.0
+            value = flow.low_flow + (flow.high_flow - flow.low_flow) * ratio if in_range else None
+            self._flow.update(voltage=voltage, value=value, updated=now, valid=in_range, unit=flow.unit,
                               low_v=flow.low_v, high_v=flow.high_v, low_flow=flow.low_flow,
                               high_flow=flow.high_flow, channel=flow.channel, source="SIMULATED",
-                              calibration_version="phase3j-analog-1")
+                              calibration_version="phase3j-analog-1",
+                              reason="" if in_range else "flow_out_of_range")
         else:
-            self._flow.update(voltage=None, value=None, updated=None, valid=False, channel=flow.channel if flow else "",
-                              source="SIMULATED", reason="analog_unconfigured")
+            self._flow.update(voltage=None, value=None, updated=None, valid=False,
+                              channel=flow.channel if flow else "", source="SIMULATED",
+                              reason="analog_unconfigured")
         if self._meter["updated"] is None:
             self._meter.update(voltage=400.0, current=2.5, power=1000.0, updated=now, valid=True,
                                source="SIMULATED", note="GUI 検証用。正式な連続電力取得は未接続")
 
+    def set_flow_voltage(self, voltage):
+        if voltage is None:
+            self._flow_manual_voltage = None
+            return None
+        try:
+            value = float(voltage)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("bench_voltage_invalid") from exc
+        if not isfinite(value) or value < 0 or value > 100:
+            raise ValueError("bench_voltage_range")
+        self._flow_manual_voltage = value
+        return value
+
     def _sample_record(self, now):
-        if self._csv is None or self._session is None:
+        if self._record_state != "recording" or self._csv is None or self._session is None:
             return
         kind = self._session.device
         reading = self._snapshots.get(kind)
         fan = reading.fan if reading else None
-        self._writer.writerow([
-            now.isoformat(), self._session_id, kind.value, "SIMULATED",
-            fan.target_rpm if fan else "", fan.sent_rpm if fan else "",
-            fan.acknowledged if fan else "", fan.feedback_rpm if fan else "",
-            fan.airflow_m3h if fan else "", "rpm / m³/h", fan.response_ms if fan else "",
-            fan.valid if fan else False, fan.reason if fan else "", reading.state.value if reading else "",
-            "",
-        ])
-        self._csv.flush()
+        try:
+            self._writer.writerow([
+                now.isoformat(), self._session_id, kind.value, "SIMULATED",
+                fan.target_rpm if fan else "", fan.sent_rpm if fan else "",
+                fan.acknowledged if fan else "", fan.feedback_rpm if fan else "",
+                fan.airflow_m3h if fan else "", "rpm / m³/h", fan.response_ms if fan else "",
+                fan.valid if fan else False, fan.reason if fan else "",
+                reading.state.value if reading else "", "",
+            ])
+            self._csv.flush()
+        except Exception as exc:
+            self._fail_record(exc)
 
-    def _log(self, kind, direction, text, detail="", error=False):
-        entry = LogEntry(datetime.now(UTC), kind, direction, str(text), detail, error)
-        if self._record_dir is not None:
-            self._record_events.append({"timestamp": entry.timestamp.isoformat(), "direction": direction,
-                                        "text": entry.text, "detail": detail, "error": error})
+    def _append_log(self, entry):
         with self._lock:
             self._logs.append(entry)
             if len(self._logs) > 500:
                 del self._logs[:100]
-        if self._log_stream is not None:
-            self._log_stream.write(f"{entry.timestamp.isoformat()} {kind.value} {direction} {text} {detail}\n")
-            self._log_stream.flush()
+
+    def _log(self, kind, direction, text, detail="", error=False):
+        entry = LogEntry(datetime.now(UTC), kind, direction, str(text), detail, error)
+        if self._record_dir is not None and self._session is not None and kind == self._session.device:
+            if len(self._record_events) < 5000:
+                self._record_events.append({"timestamp": entry.timestamp.isoformat(), "device": kind.value,
+                                            "scope": "device", "direction": direction, "text": entry.text,
+                                            "detail": detail, "error": error})
+        elif self._record_dir is not None and kind == DeviceKind.LOGGER:
+            if len(self._record_events) < 5000:
+                self._record_events.append({"timestamp": entry.timestamp.isoformat(), "device": kind.value,
+                                            "scope": "global", "direction": direction, "text": entry.text,
+                                            "detail": detail, "error": error})
+        self._append_log(entry)
+        if self._log_stream is not None and self._session is not None and kind == self._session.device:
+            try:
+                self._log_stream.write(f"{entry.timestamp.isoformat()} {kind.value} {direction} {text} {detail}\n")
+                self._log_stream.flush()
+            except Exception as exc:
+                self._fail_record(exc)

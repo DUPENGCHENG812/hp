@@ -1,4 +1,4 @@
-from dataclasses import asdict, replace
+﻿from dataclasses import asdict, replace
 import json
 from datetime import UTC, datetime, timedelta
 from importlib.resources import files
@@ -568,7 +568,7 @@ class MainWindow(QMainWindow):
         row = rows.get("device_logger")
         return {"connected": bool(row and row.tone == "ok"),
                 "channels": len(self.channels),
-                "last_valid": "—",
+                "last_valid": "未取得",
                 "error": row.detail if row else "startup check 未完了"}
 
     def open_device_bench(self) -> None:

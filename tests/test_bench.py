@@ -416,13 +416,13 @@ def test_gui_export_success_and_failure(bench, tmp_path, monkeypatch):
                             lambda *args, **kwargs: (str(target), "CSV (*.csv)"))
         dialog.export_record(DeviceKind.SA_FAN, page, "csv")
         assert target.is_file() and target.stat().st_size > 0
-        assert "書き出しました" in page.w["disabled_reason"].text()
+        assert "書き出しました" in page.w["message"].text()
         bad = tmp_path / "directory.csv"
         bad.mkdir()
         monkeypatch.setattr("hp_atp.gui.device_bench.QFileDialog.getSaveFileName",
                             lambda *args, **kwargs: (str(bad), "CSV (*.csv)"))
         dialog.export_record(DeviceKind.SA_FAN, page, "csv")
-        assert "失敗" in page.w["disabled_reason"].text()
+        assert "失敗" in page.w["message"].text()
     finally:
         dialog.close()
         app.processEvents()
@@ -472,6 +472,69 @@ def test_main_window_real_bench_dialog_closes(tmp_path):
         app.processEvents()
 
 
+class FailingCsvWriter:
+    def writerow(self, row):
+        raise OSError("disk full (injected)")
+
+    def writerows(self, rows):
+        raise OSError("disk full (injected)")
+
+
+def test_record_write_failure_keeps_service_alive(bench, tmp_path):
+    bench.connect(DeviceKind.SA_FAN)
+    bench.start_record(DeviceKind.SA_FAN, note="fail")
+    pump(0.4)
+    bench._writer = FailingCsvWriter()
+    pump(0.8)
+    status = bench.record_status()
+    assert status["state"] == "failed"
+    assert "disk full" in status["error"]
+    assert bench._thread is not None and bench._thread.is_alive()
+    bench.stop_record("after failure")
+    pump(0.4)
+    assert bench._thread.is_alive()
+    bench.start_record(DeviceKind.SA_FAN, note="retry")
+    pump(0.4)
+    assert bench.record_status()["state"] == "recording"
+    bench.stop_record("retry done")
+    pump(0.4)
+    assert bench.record_status()["state"] in ("stopped", "failed")
+
+
+def test_record_start_failure_is_reported_and_retryable(bench, tmp_path):
+    blocker = tmp_path / "bench"
+    blocker.write_text("not a directory", encoding="utf-8")
+    bench.start_record(DeviceKind.SA_FAN, note="should fail")
+    pump(0.5)
+    status = bench.record_status()
+    assert status["state"] == "failed" and status["error"]
+    assert bench._thread is not None and bench._thread.is_alive()
+    blocker.unlink()
+    bench.start_record(DeviceKind.SA_FAN, note="retry")
+    pump(0.5)
+    assert bench.record_status()["state"] == "recording"
+    bench.stop_record("done")
+    pump(0.4)
+
+
+def test_sa_record_ignores_ea_events(bench, tmp_path):
+    bench.connect(DeviceKind.SA_FAN)
+    bench.start_record(DeviceKind.SA_FAN, note="isolation")
+    pump(0.3)
+    bench.connect(DeviceKind.EA_FAN)
+    bench.fan_target(DeviceKind.EA_FAN, 300)
+    bench.fan_start(DeviceKind.EA_FAN)
+    pump(0.6)
+    bench.stop_record("done")
+    pump(0.5)
+    directory = next((tmp_path / "bench").glob("*/session.json")).parent
+    data = json.loads((directory / "session.json").read_text(encoding="utf-8"))
+    assert data["events"]
+    assert all(event["device"] == "sa_fan" for event in data["events"])
+    log = (directory / "comm.log").read_text(encoding="utf-8")
+    assert "ea_fan" not in log
+
+
 def test_blocked_allows_stop_but_rejects_ordinary_commands(bench):
     bench.connect(DeviceKind.SA_FAN)
     bench.fan_target(DeviceKind.SA_FAN, 500)
@@ -490,16 +553,32 @@ def test_blocked_allows_stop_but_rejects_ordinary_commands(bench):
     assert snapshot(bench, DeviceKind.SA_FAN).fan.run_requested is False
 
 
-def test_stale_requests_are_dropped_after_epoch_change(bench):
+def test_stale_requests_are_dropped_per_device(bench):
     bench.connect(DeviceKind.SA_FAN)
     bench.fan_target(DeviceKind.SA_FAN, 300)
     bench.fan_start(DeviceKind.SA_FAN)
     pump(0.4)
-    bench._commands.put(("target", (DeviceKind.SA_FAN,), 0))
-    bench._epoch = 7
+    bench._commands.put(("target", (DeviceKind.SA_FAN,), 0, bench._block_epoch))
+    bench._device_epoch[DeviceKind.SA_FAN] = 7
     pump(0.4)
     assert snapshot(bench, DeviceKind.SA_FAN).fan.target_rpm == pytest.approx(300)
     assert any("stale request dropped" in item.text for item in bench.snapshot()[1])
+
+
+def test_sa_stop_does_not_cancel_ea_requests(bench):
+    bench.fan_start(DeviceKind.SA_FAN)
+    bench.fan_stop(DeviceKind.SA_FAN)
+    bench.connect(DeviceKind.EA_FAN)
+    bench.fan_target(DeviceKind.EA_FAN, 500)
+    bench.fan_start(DeviceKind.EA_FAN)
+    pump(3.0)
+    sa, ea = snapshot(bench, DeviceKind.SA_FAN), snapshot(bench, DeviceKind.EA_FAN)
+    assert sa.fan.run_requested is False
+    assert ea.connected is True
+    assert ea.fan.target_rpm == pytest.approx(500)
+    assert ea.fan.feedback_rpm is not None and ea.fan.feedback_rpm > 0
+    logs = [item.text for item in bench.snapshot()[1]]
+    assert not any("stale request dropped (device epoch)" in text for text in logs)
 
 
 def test_duplicate_start_is_rejected(bench):
@@ -641,13 +720,13 @@ def test_gui_export_rejects_other_device_record(bench, tmp_path, monkeypatch):
         page["sessions"].clear()
         page["sessions"].addItem("fake", str(ea_dir))
         dialog.export_record(DeviceKind.SA_FAN, dialog.fan_pages[DeviceKind.SA_FAN], "csv")
-        assert "別デバイス" in page["disabled_reason"].text()
+        assert "別デバイス" in page["message"].text()
         monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
         target = tmp_path / "out.csv"
         monkeypatch.setattr("hp_atp.gui.device_bench.QFileDialog.getSaveFileName",
                             lambda *args, **kwargs: (str(target), "CSV (*.csv)"))
         dialog.export_record(DeviceKind.SA_FAN, dialog.fan_pages[DeviceKind.SA_FAN], "csv")
-        assert "別デバイス" in page["disabled_reason"].text()
+        assert "別デバイス" in page["message"].text()
     finally:
         dialog.close()
         app.processEvents()
@@ -694,6 +773,56 @@ def test_flow_requires_user_calibration(bench, tmp_path):
         assert flow["valid"] is False and flow["value"] is None
     finally:
         unconfigured.close()
+
+
+def test_manual_flow_voltage_calibration_limits(tmp_path):
+    from hp_atp.communication.profiles import AnalogProfile, ConnectionProfiles
+
+    service = BenchService(tmp_path, profiles=ConnectionProfiles(
+        flow=AnalogProfile(channel="CH1", low_v=1.0, high_v=5.0, low_flow=10.0, high_flow=110.0, unit="kg/h")))
+    service.start()
+    try:
+        for voltage, expected in ((1.0, 10.0), (3.0, 60.0), (5.0, 110.0)):
+            service.set_flow_voltage(voltage)
+            pump(0.3)
+            flow = service.snapshot()[0][DeviceKind.FLOW].serial
+            assert flow["valid"] is True and flow["value"] == pytest.approx(expected)
+        service.set_flow_voltage(5.5)
+        pump(0.3)
+        flow = service.snapshot()[0][DeviceKind.FLOW].serial
+        assert flow["valid"] is False and flow["value"] is None
+        assert flow["reason"] == "flow_out_of_range"
+        with pytest.raises(ValueError):
+            service.set_flow_voltage(float("nan"))
+        service.set_flow_voltage(None)
+        pump(0.3)
+        assert service.snapshot()[0][DeviceKind.FLOW].serial["value"] == pytest.approx(60.0)
+    finally:
+        service.close()
+
+
+def test_bench_gui_uses_locale_dictionary(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    import json
+    from importlib.resources import files
+
+    from PySide6.QtWidgets import QPushButton
+
+    from hp_atp.communication.profiles import ConnectionProfiles
+    from hp_atp.gui.device_bench import DeviceBenchDialog
+
+    labels = json.loads(files("hp_atp").joinpath("locales", "zh.json").read_text(encoding="utf-8"))
+    service = BenchService(tmp_path)
+    dialog = DeviceBenchDialog(lambda key: labels.get(key, key), service, ConnectionProfiles())
+    try:
+        dialog.show()
+        app.processEvents()
+        texts = {button.text() for button in dialog.findChildren(QPushButton)}
+        assert "连接" in texts and "单次读取" in texts
+        assert "データロガー" not in texts
+    finally:
+        dialog.close()
+        app.processEvents()
 
 
 def test_gui_shows_independent_fan_readings(tmp_path):
