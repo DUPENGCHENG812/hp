@@ -120,7 +120,7 @@
         },
         "recover": {
           "visible": true,
-          "text_fits": false
+          "text_fits": true
         },
         "record_start": {
           "visible": true,
@@ -147,7 +147,5 @@
       "trend_height": 275
     }
   ],
-  "failures": [
-    "911x512:recover"
-  ]
+  "failures": []
 }

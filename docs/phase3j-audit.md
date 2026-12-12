@@ -138,3 +138,12 @@
 - 本轮未重复 Windows 打包（按指示等待最终审查后统一构建）。现有 Windows 成功记录仍为 run 48941275090 / 源码 `78e0f39`，未覆盖本轮修复。
 - 截图：`docs/screenshots/phase3j/`（本轮新增通信故障锁存、恢复后等待启动、历史记录选择、Micro Motion 模拟页；1920×1080 与 1366×768）。
 - 本轮提交 SHA 与最终 main 以 GitHub 为准；现场待办见 `docs/phase3j-device-checklist.md`。
+
+## 第二轮截图清单（新增）
+
+- `phase3j-comm-fault-latched-*`：超时锁存、无反馈。
+- `phase3j-recovered-waiting-restart-*`：复位后连接恢复但仍等待显式启动。
+- `phase3j-history-export-*`：按设备的历史 Session 选择与导出入口。
+- `phase3j-flow-analog-*`：Micro Motion 经用户标定的模拟电压/流量。
+- 其余：主界面、SA/EA 运行、冻结、趋势、P板、Logger、互斥禁用、Logger 调试；共 28 张（1920×1080 与 1366×768）。
+- 小屏报告：`docs/validation/phase3j-dpi.json`（1366×768、911×512，失败项为空）。
