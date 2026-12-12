@@ -96,7 +96,7 @@
 
 - `b38c955`：Phase 3 现场待办登记；此前 3G/3H、性能、DPI、Windows 证据已入库。
 - 本轮修复与测试提交：公式温差属性（`Formula.difference`）、降采样按 `config_id` 分区、测点选择器重构、存储统计语义、导出取消/失败清理、长历史压力与物理 DPI 检查。
-- 测试命令：`.venv\Scripts\python.exe -m pytest -q`；结果：221 passed, 1 skipped（REFPROP 授权）。
+- 测试命令：`.venv\Scripts\python.exe -m pytest -q`；结果：222 passed, 1 skipped（REFPROP 授权）。
 
 ## 现场待办
 
@@ -106,3 +106,12 @@
 4. **导出取消**：大范围导出时点「処理を取消」，确认提示与无临时文件残留。
 
 以上现场项未完成前，Phase 3 仅完成源码、自动化测试与 CI 验收，不发布 Release，不进入 Phase 3J/Phase 4。
+
+## 最终针对性修复（本轮）
+
+- **存储清理容量 Bug**：`cleanup_candidates()` 返回 `tuple[dict, ...]`；`storage_statistics()` 曾把字典当 key 传入 `by_id.get()`，在非空候选段时抛 `TypeError: unhashable type: dict`。现按候选段记录的 `csv_bytes` 直接求和；`tests/test_storage_summary.py` 使用 `({"id": "seg-1", "csv_bytes": 100},)` 真实返回结构，修复前该断言得到 0（异常被捕获），修复后为 100。
+- **待封存语义**：按段 `status` 统计；已验证段保留 CSV 时不再计入待封存；测试覆盖 verified + writing 两段。
+- **DPI 判定加强**：控件右侧/下侧边界、文字截断进入失败判定；超出窗口时要求可由 `QAbstractScrollArea` 滚动到达；911×512（1366×768 @150%）额外检查历史页/存储页按钮，10 份报告失败项均为空。
+- **导出执行中取消**：新增 `CancelAfterFirstCheck` 测试，在写入循环内触发取消，验证目标文件不存在且无 `.partial` 残留；此前另有两个取消/失败清理测试。
+- **24 小时历史查询**：批量生成 Parquet（64 通道 × 86,400 秒 = 5,529,600 行）：生成 5.0 s、Parquet 103.9 MB；降采样到 185,472 行（29.8:1），查询 32.27 s，64 曲线渲染 0.25 s，tracemalloc 峰值 80.6 MiB，RSS 109.5→214.8 MiB，保留无效行 1,152 条，ch0 峰值 386.399 与期望一致。报告 `docs/validation/phase3-history-24h.json`。
+  条件：单文件 Parquet、DuckDB 单进程、REFPROP 未连接；查询在后台线程执行，未在本轮测量查询期间的 GUI 心跳。

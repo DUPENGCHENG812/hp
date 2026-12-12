@@ -11,31 +11,43 @@
     "simulation_button": {
       "visible": true,
       "text_fits": true,
+      "scrollable": false,
+      "reachable": true,
       "width": 108
     },
     "mode_selector": {
       "visible": true,
       "text_fits": true,
+      "scrollable": false,
+      "reachable": true,
       "width": 110
     },
     "estop_button": {
       "visible": true,
       "text_fits": true,
+      "scrollable": false,
+      "reachable": true,
       "width": 72
     },
     "test_button": {
       "visible": true,
       "text_fits": true,
+      "scrollable": false,
+      "reachable": true,
       "width": 86
     },
     "measurement_summary": {
       "visible": true,
       "text_fits": true,
+      "scrollable": false,
+      "reachable": true,
       "width": 330
     },
     "trend": {
       "visible": true,
       "text_fits": true,
+      "scrollable": false,
+      "reachable": true,
       "width": 1496
     }
   },

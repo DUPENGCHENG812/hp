@@ -1,4 +1,4 @@
-﻿from concurrent.futures import CancelledError
+from concurrent.futures import CancelledError
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -83,6 +83,27 @@ def test_export_cancel_and_failure_remove_partial_files(recording, tmp_path):
     destination.mkdir()
     with pytest.raises(OSError):
         export(archive, selection, destination)
+    assert not list(tmp_path.glob(".*.partial"))
+
+
+def test_export_cancel_during_execution_removes_partial_files(recording, tmp_path):
+    archive, run = recording
+    selection = HistoryFilter(run_ids=(run,), kinds=("raw",))
+
+    class CancelAfterFirstCheck(Cancellation):
+        def __init__(self):
+            super().__init__()
+            self.calls = 0
+
+        def check(self):
+            self.calls += 1
+            if self.calls == 2:
+                self.cancel()
+            super().check()
+
+    with pytest.raises(CancelledError):
+        export(archive, selection, tmp_path / "midway.csv", cancel=CancelAfterFirstCheck())
+    assert not (tmp_path / "midway.csv").exists()
     assert not list(tmp_path.glob(".*.partial"))
 
 

@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from PySide6.QtCore import QPoint, Qt
-from PySide6.QtWidgets import QApplication, QPushButton, QTabWidget
+from PySide6.QtWidgets import QAbstractScrollArea, QApplication, QPushButton, QTabWidget
 
 from hp_atp.communication.mock_client import MockClient
 from hp_atp.core.config_manager import ConfigManager
@@ -39,16 +39,26 @@ def run(args):
             failures = []
             checks = {}
 
+            def scrollable(widget):
+                parent = widget.parentWidget()
+                while parent is not None:
+                    if isinstance(parent, QAbstractScrollArea):
+                        return parent.horizontalScrollBar().maximum() > 0 \
+                            or parent.verticalScrollBar().maximum() > 0
+                    parent = parent.parentWidget()
+                return False
+
             def inside(name, widget):
-                rect = widget.geometry()
                 top_left = widget.mapTo(window, QPoint(0, 0))
                 bottom_right = widget.mapTo(window, QPoint(widget.width() - 1, widget.height() - 1))
-                visible = widget.isVisibleTo(window) and top_left.x() >= 0 and top_left.y() >= 0 \
+                within = widget.isVisibleTo(window) and top_left.x() >= 0 and top_left.y() >= 0 \
                     and bottom_right.x() < window.width() and bottom_right.y() < window.height()
                 text = widget.text() if hasattr(widget, "text") else ""
                 fits = widget.width() >= widget.fontMetrics().horizontalAdvance(text) + 4 if text else True
-                checks[name] = {"visible": visible, "text_fits": fits, "width": widget.width()}
-                if not visible or not fits:
+                reachable = within or scrollable(widget)
+                checks[name] = {"visible": within, "text_fits": fits, "scrollable": scrollable(widget),
+                                "reachable": reachable, "width": widget.width()}
+                if not reachable or not fits:
                     failures.append(name)
 
             for name in ("simulation_button", "mode_selector", "estop_button", "test_button"):
@@ -74,15 +84,10 @@ def run(args):
                     buttons = {button.text(): button for button in page.findChildren(QPushButton)}
                     for label in button_labels:
                         widget = buttons.get(label)
-                        if widget is None or not widget.isVisibleTo(window):
+                        if widget is None:
                             failures.append(f"archive_button:{label}")
                             continue
-                        top_left = widget.mapTo(window, QPoint(0, 0))
-                        if top_left.x() < 0 or top_left.y() < 0:
-                            failures.append(f"archive_button:{label}")
-                        checks[f"archive:{label}"] = {"width": widget.width(),
-                                                      "text_fits": widget.width() >=
-                                                      widget.fontMetrics().horizontalAdvance(label) + 4}
+                        inside(f"archive:{label}", widget)
                 if page.runs.height() < 40:
                     failures.append("archive_runs_height")
             report = {"width": args.width, "height": args.height, "dpi": args.dpi,

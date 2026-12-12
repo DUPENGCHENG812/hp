@@ -325,14 +325,13 @@ def storage_statistics(page):
         try:
             candidates = cleanup_candidates(archive, Path(preferences.backup_directory).expanduser(),
                                             preferences.retention_days, mode=preferences.retention_mode)
-            by_id = {item.get("id"): item for item in segments}
-            cleanable = sum(int(by_id.get(identifier, {}).get("csv_bytes") or 0) for identifier in candidates)
+            cleanable = sum(int(item.get("csv_bytes") or 0) for item in candidates)
         except (OSError, ValueError):
             cleanable = 0
     return {
         "parquet": parquet, "staging": staging, "legacy": legacy, "free": free,
         "rate": rate, "remaining": free / rate if rate > 0 else None,
-        "pending": pending, "otal": len(segments), "backup": backup,
+        "pending": pending, "backup": backup,
         "cleanable": cleanable, "retention": preferences.retention_mode,
         "total": len(segments),
     }

@@ -1,4 +1,4 @@
-﻿"""Storage summary aggregates segment metadata without scanning the whole archive."""
+"""Storage summary aggregates segment metadata without scanning the whole archive."""
 
 from pathlib import Path
 from types import SimpleNamespace
@@ -37,7 +37,8 @@ def test_storage_statistics_uses_segment_metadata(tmp_path, monkeypatch):
             return root / relative
 
     monkeypatch.setattr(page_module, "Archive", StubArchive)
-    monkeypatch.setattr(page_module, "cleanup_candidates", lambda *args, **kwargs: ["seg-1"])
+    monkeypatch.setattr(page_module, "cleanup_candidates",
+                        lambda *args, **kwargs: ({"id": "seg-1", "csv_bytes": 100},))
     page = SimpleNamespace(root=root, legacy_root=tmp_path / "legacy",
                            preferences=SimpleNamespace(onedrive=False, backup_directory=str(tmp_path / "backup"),
                                                        retention_mode="parquet", retention_days=7))

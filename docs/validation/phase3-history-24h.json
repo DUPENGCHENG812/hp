@@ -1,0 +1,17 @@
+{
+  "channels": 64,
+  "seconds": 86400,
+  "source_rows": 5529600,
+  "generation_s": 5.0,
+  "parquet_bytes": 103896120,
+  "downsampled_rows": 185472,
+  "downsample_ratio": 29.8,
+  "query_s": 32.27,
+  "render_s": 0.25,
+  "tracemalloc_peak_mib": 80.6,
+  "rss_before_mib": 109.5,
+  "rss_after_mib": 214.8,
+  "invalid_rows_retained": 1152,
+  "max_ch0": 386.399,
+  "curves": 64
+}
