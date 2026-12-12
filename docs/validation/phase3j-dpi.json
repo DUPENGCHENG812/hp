@@ -33,6 +33,14 @@
           "visible": true,
           "text_fits": true
         },
+        "continuous_start": {
+          "visible": true,
+          "text_fits": true
+        },
+        "continuous_stop": {
+          "visible": true,
+          "text_fits": true
+        },
         "inject": {
           "visible": true,
           "text_fits": true
@@ -49,7 +57,15 @@
           "visible": true,
           "text_fits": true
         },
-        "export": {
+        "export_csv": {
+          "visible": true,
+          "text_fits": true
+        },
+        "export_log": {
+          "visible": true,
+          "text_fits": true
+        },
+        "refresh_sessions": {
           "visible": true,
           "text_fits": true
         }
@@ -90,13 +106,21 @@
           "visible": true,
           "text_fits": true
         },
+        "continuous_start": {
+          "visible": true,
+          "text_fits": true
+        },
+        "continuous_stop": {
+          "visible": true,
+          "text_fits": true
+        },
         "inject": {
           "visible": true,
           "text_fits": true
         },
         "recover": {
           "visible": true,
-          "text_fits": true
+          "text_fits": false
         },
         "record_start": {
           "visible": true,
@@ -106,7 +130,15 @@
           "visible": true,
           "text_fits": true
         },
-        "export": {
+        "export_csv": {
+          "visible": true,
+          "text_fits": true
+        },
+        "export_log": {
+          "visible": true,
+          "text_fits": true
+        },
+        "refresh_sessions": {
           "visible": true,
           "text_fits": true
         }
@@ -115,5 +147,7 @@
       "trend_height": 275
     }
   ],
-  "failures": []
+  "failures": [
+    "911x512:recover"
+  ]
 }
