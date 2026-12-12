@@ -161,11 +161,14 @@ class DeviceBenchDialog(QDialog):
         for label, value in FAULTS:
             w["fault"].addItem(label, value)
         w["inject"] = QPushButton("障害を注入")
-        w["recover"] = QPushButton("復旧（明示再起動待ち）")
+        w["recover"] = QPushButton("復旧")
         fault_row.addWidget(QLabel("模擬障害"))
         for key in ("fault", "inject", "recover"):
             fault_row.addWidget(w[key])
         layout.addLayout(fault_row)
+        hint = QLabel("復旧後は自動再起動しません。目標値を確認して「模擬起動」を押してください。")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
         note_row = QHBoxLayout()
         w["note"] = QLineEdit()
         w["note"].setPlaceholderText("テスト備考")
