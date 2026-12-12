@@ -1,0 +1,119 @@
+{
+  "checks": [
+    {
+      "width": 1366,
+      "height": 768,
+      "dpi": 100,
+      "window": [
+        1366,
+        768
+      ],
+      "buttons": {
+        "connect": {
+          "visible": true,
+          "text_fits": true
+        },
+        "disconnect": {
+          "visible": true,
+          "text_fits": true
+        },
+        "read": {
+          "visible": true,
+          "text_fits": true
+        },
+        "apply": {
+          "visible": true,
+          "text_fits": true
+        },
+        "start": {
+          "visible": true,
+          "text_fits": true
+        },
+        "stop": {
+          "visible": true,
+          "text_fits": true
+        },
+        "inject": {
+          "visible": true,
+          "text_fits": true
+        },
+        "recover": {
+          "visible": true,
+          "text_fits": true
+        },
+        "record_start": {
+          "visible": true,
+          "text_fits": true
+        },
+        "record_stop": {
+          "visible": true,
+          "text_fits": true
+        },
+        "export": {
+          "visible": true,
+          "text_fits": true
+        }
+      },
+      "log_height": 286,
+      "trend_height": 428
+    },
+    {
+      "width": 911,
+      "height": 512,
+      "dpi": 150,
+      "window": [
+        912,
+        512
+      ],
+      "buttons": {
+        "connect": {
+          "visible": true,
+          "text_fits": true
+        },
+        "disconnect": {
+          "visible": true,
+          "text_fits": true
+        },
+        "read": {
+          "visible": true,
+          "text_fits": true
+        },
+        "apply": {
+          "visible": true,
+          "text_fits": true
+        },
+        "start": {
+          "visible": true,
+          "text_fits": true
+        },
+        "stop": {
+          "visible": true,
+          "text_fits": true
+        },
+        "inject": {
+          "visible": true,
+          "text_fits": true
+        },
+        "recover": {
+          "visible": true,
+          "text_fits": true
+        },
+        "record_start": {
+          "visible": true,
+          "text_fits": true
+        },
+        "record_stop": {
+          "visible": true,
+          "text_fits": true
+        },
+        "export": {
+          "visible": true,
+          "text_fits": true
+        }
+      },
+      "log_height": 183,
+      "trend_height": 275
+    }
+  ],
+  "failures": []
+}

@@ -199,6 +199,7 @@ class AnalogForm(DeviceForm):
 
 class ConnectionDialog(QDialog):
     logger_requested = 20
+    bench_requested = 21
 
     def __init__(self, tr, store: ConnectionProfileStore, parent=None, *, bind_sensor=None, logger_busy=lambda: False) -> None:
         super().__init__(parent)
@@ -245,6 +246,9 @@ class ConnectionDialog(QDialog):
         self.test_button = self._button(actions, "device_check", self.check)
         self.read_button = self._button(actions, "device_read_test", lambda: self.check(read_wt=True))
         self.logger_button = self._button(actions, "logger_debug", self.open_logger)
+        self.bench_button = QPushButton("機器単体テスト")
+        self.bench_button.clicked.connect(lambda: self.done(self.bench_requested))
+        actions.addWidget(self.bench_button)
         self.bind_sensor = bind_sensor
         self.binding_button = self._button(actions, "analysis_bind_sensor", self.open_binding) if bind_sensor else None
         self.restore_button = self._button(actions, "restore_defaults", self.reset_profiles)

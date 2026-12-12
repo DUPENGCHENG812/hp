@@ -48,6 +48,8 @@ from hp_atp.gui.components import (
     AlarmIndicator, ControlButton, NavigationItem, SectionHeader, StatusBadge, configure_table, line_icon,
 )
 from hp_atp.gui.connections import ConnectionDialog
+from hp_atp.gui.device_bench import DeviceBenchDialog
+from hp_atp.bench import BenchService
 from hp_atp.gui.logger_debug import LoggerDebug
 from hp_atp.gui.protection_test import ProtectionTestDialog
 from hp_atp.simulation.config import load_channels
@@ -108,6 +110,7 @@ class MainWindow(QMainWindow):
         self.circuit_readings = CircuitReadings(self.channels)
         self.circuit_data = CircuitPresenter(self.circuit_readings, self.tr_key)
         self.logger_debug = None
+        self.bench = None
         self.paths = RuntimePaths.from_config(property_path)
         self.stability_path = self.paths.settings.with_name("stability.json")
         stability = StabilityConfig()
@@ -556,7 +559,36 @@ class MainWindow(QMainWindow):
             self.reload_circuit()
         elif result == ConnectionDialog.logger_requested:
             self.open_logger_debug(dialog.logger_profile)
+        elif result == ConnectionDialog.bench_requested:
+            self.open_device_bench()
         dialog.deleteLater()
+
+    def open_device_bench(self) -> None:
+        if self.bench is not None or self.protection_test is not None or self.logger_debug is not None:
+            return
+        if self.recorder.state != "idle" or self.session.state not in {SystemState.IDLE, SystemState.DISCONNECTED}:
+            QMessageBox.warning(self, "機器単体テスト",
+                                "実験・記録の実行中は機器単体テストを開始できません。停止後に再実行してください。")
+            return
+        try:
+            profiles = self.connection_store.load()
+        except (ConfigError, OSError) as exc:
+            QMessageBox.warning(self, "機器単体テスト", str(exc))
+            return
+        formulas = dict(getattr(self.home, "airflow_formulas", {}))
+        ranges = self.home.airflow_ranges() if hasattr(self.home, "airflow_ranges") else {}
+        service = BenchService(self.paths.settings.parent,
+                               airflow_provider=lambda kind: (formulas.get(kind.value), ranges.get(kind.value)))
+        dialog = DeviceBenchDialog(
+            self.tr_key, service, profiles, parent=self,
+            open_logger=lambda: self.open_logger_debug(profiles.logger),
+            open_connections=self.open_connection_settings)
+        self.bench = dialog
+        try:
+            dialog.exec()
+        finally:
+            self.bench = None
+            dialog.deleteLater()
 
     def open_device_binding(self, source, board_id) -> None:
         self.open_measurement_registry(source, board_id)
@@ -1206,6 +1238,8 @@ class MainWindow(QMainWindow):
         return self.session.safety.output_allowed(decision, value, current)
 
     def start_automatic(self):
+        if self.bench is not None:
+            return
         if (self.run_modes.mode != RunMode.SIMULATION or not self.auto_settings
                 or not isinstance(self.session.client, MockClient)
                 or (self.automatic and self.automatic.state != "Standby")):
@@ -1333,6 +1367,8 @@ class MainWindow(QMainWindow):
             logging.getLogger(__name__).exception("Manual event could not be archived")
 
     def start_home_recording(self) -> None:
+        if self.bench is not None:
+            return
         if not self.experiment.can_start() or self.recorder.state != "idle":
             return
         field = self.experiment.fields["name"]
