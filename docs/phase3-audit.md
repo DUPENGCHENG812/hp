@@ -87,7 +87,7 @@
 
 ## Windows 综合验收
 
-- 运行：[48801520665](https://github.com/DUPENGCHENG812/hp/actions/runs/48801520665)，结论 success，构建提交 `b909830`（其后提交仅脚本/文档/验证数据）。
+- 运行：[48910828624](https://github.com/DUPENGCHENG812/hp/actions/runs/48910828624)，结论 success，构建提交 `e3476a5`（其后提交仅脚本/文档/验证数据）。
 - 成功步骤：源码/离线 ZIP、EXE 安装器、离线开发 ZIP 验证、Phase 2 安装器下载与升级验收、干净离线安装/启动/升级、签名更新与截图、标准用户安装、校验和/发布说明、产物上传。
 - 产物：`ThermoLab-Windows-x64`（约 217 MB）、`ThermoLab-deployment-screenshots`。
 - `publish` 跳过：未创建 Release、未推送 Tag。
