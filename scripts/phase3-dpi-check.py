@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from PySide6.QtCore import QPoint, Qt
-from PySide6.QtWidgets import QAbstractScrollArea, QApplication, QPushButton, QTabWidget
+from PySide6.QtWidgets import QAbstractScrollArea, QApplication, QPushButton, QTableWidgetItem, QTabWidget
 
 from hp_atp.communication.mock_client import MockClient
 from hp_atp.core.config_manager import ConfigManager
@@ -39,24 +39,40 @@ def run(args):
             failures = []
             checks = {}
 
-            def scrollable(widget):
+            def within_window(widget):
+                top_left = widget.mapTo(window, QPoint(0, 0))
+                bottom_right = widget.mapTo(window, QPoint(widget.width() - 1, widget.height() - 1))
+                return widget.isVisibleTo(window) and top_left.x() >= 0 and top_left.y() >= 0 \
+                    and bottom_right.x() < window.width() and bottom_right.y() < window.height()
+
+            def reach_by_scrolling(widget):
                 parent = widget.parentWidget()
                 while parent is not None:
                     if isinstance(parent, QAbstractScrollArea):
-                        return parent.horizontalScrollBar().maximum() > 0 \
-                            or parent.verticalScrollBar().maximum() > 0
+                        if hasattr(parent, "ensureWidgetVisible"):
+                            parent.ensureWidgetVisible(widget)
+                        horizontal, vertical = parent.horizontalScrollBar(), parent.verticalScrollBar()
+                        saved = horizontal.value(), vertical.value()
+                        for value, bar in ((bar.maximum(), bar) for bar in (horizontal, vertical)):
+                            bar.setValue(value)
+                        app.processEvents()
+                        reached = within_window(widget)
+                        for bar, value in zip((horizontal, vertical), saved):
+                            bar.setValue(value)
+                        if reached:
+                            return True
                     parent = parent.parentWidget()
                 return False
 
             def inside(name, widget):
                 top_left = widget.mapTo(window, QPoint(0, 0))
                 bottom_right = widget.mapTo(window, QPoint(widget.width() - 1, widget.height() - 1))
-                within = widget.isVisibleTo(window) and top_left.x() >= 0 and top_left.y() >= 0 \
-                    and bottom_right.x() < window.width() and bottom_right.y() < window.height()
+                within = within_window(widget)
                 text = widget.text() if hasattr(widget, "text") else ""
                 fits = widget.width() >= widget.fontMetrics().horizontalAdvance(text) + 4 if text else True
-                reachable = within or scrollable(widget)
-                checks[name] = {"visible": within, "text_fits": fits, "scrollable": scrollable(widget),
+                scrolled = (not within) and reach_by_scrolling(widget)
+                reachable = within or scrolled
+                checks[name] = {"visible": within, "text_fits": fits, "scrolled_into_view": scrolled,
                                 "reachable": reachable, "width": widget.width()}
                 if not reachable or not fits:
                     failures.append(name)
@@ -90,6 +106,20 @@ def run(args):
                         inside(f"archive:{label}", widget)
                 if page.runs.height() < 40:
                     failures.append("archive_runs_height")
+                page.tabs.setCurrentIndex(0)
+                for _ in range(10):
+                    app.processEvents()
+                page.runs.setRowCount(40)
+                for row in range(40):
+                    page.runs.setItem(row, 0, QTableWidgetItem(f"row-{row}"))
+                app.processEvents()
+                page.runs.verticalScrollBar().setValue(page.runs.verticalScrollBar().maximum())
+                app.processEvents()
+                position = page.runs.rowViewportPosition(39)
+                checks["archive_runs_scroll_bottom"] = {
+                    "row": 39, "viewport_y": position, "viewport_height": page.runs.viewport().height()}
+                if not 0 <= position < page.runs.viewport().height():
+                    failures.append("archive_runs_scroll_bottom")
             report = {"width": args.width, "height": args.height, "dpi": args.dpi,
                       "window": [window.width(), window.height()],
                       "device_pixel_ratio": window.devicePixelRatioF(),

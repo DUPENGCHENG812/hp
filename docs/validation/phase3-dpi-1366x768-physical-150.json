@@ -11,86 +11,91 @@
     "simulation_button": {
       "visible": true,
       "text_fits": true,
-      "scrollable": false,
+      "scrolled_into_view": false,
       "reachable": true,
       "width": 109
     },
     "mode_selector": {
       "visible": true,
       "text_fits": true,
-      "scrollable": false,
+      "scrolled_into_view": false,
       "reachable": true,
       "width": 111
     },
     "estop_button": {
       "visible": true,
       "text_fits": true,
-      "scrollable": false,
+      "scrolled_into_view": false,
       "reachable": true,
       "width": 72
     },
     "test_button": {
       "visible": true,
       "text_fits": true,
-      "scrollable": false,
+      "scrolled_into_view": false,
       "reachable": true,
       "width": 86
     },
     "measurement_summary": {
       "visible": true,
       "text_fits": true,
-      "scrollable": false,
+      "scrolled_into_view": false,
       "reachable": true,
       "width": 338
     },
     "trend": {
       "visible": true,
       "text_fits": true,
-      "scrollable": false,
+      "scrolled_into_view": false,
       "reachable": true,
       "width": 506
     },
     "archive:検索": {
       "visible": true,
       "text_fits": true,
-      "scrollable": false,
+      "scrolled_into_view": false,
       "reachable": true,
       "width": 46
     },
     "archive:トレンド": {
       "visible": true,
       "text_fits": true,
-      "scrollable": false,
+      "scrolled_into_view": false,
       "reachable": true,
       "width": 58
     },
     "archive:測点選択": {
       "visible": true,
       "text_fits": true,
-      "scrollable": false,
+      "scrolled_into_view": false,
       "reachable": true,
       "width": 72
     },
     "archive:CSV・Excel・Parquet 出力": {
       "visible": true,
       "text_fits": true,
-      "scrollable": false,
+      "scrolled_into_view": false,
       "reachable": true,
       "width": 159
     },
     "archive:容量統計を更新": {
       "visible": true,
       "text_fits": true,
-      "scrollable": false,
+      "scrolled_into_view": false,
       "reachable": true,
       "width": 108
     },
     "archive:今すぐ封存ブロックをバックアップ": {
       "visible": true,
       "text_fits": true,
-      "scrollable": false,
+      "scrolled_into_view": false,
       "reachable": true,
       "width": 183
+    },
+    "archive_runs_scroll_bottom": {
+      "row": 39,
+      "viewport_y": 24,
+      "viewport_height": 47
     }
   },
   "failures": []

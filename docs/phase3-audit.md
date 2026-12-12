@@ -96,7 +96,7 @@
 
 - `b38c955`：Phase 3 现场待办登记；此前 3G/3H、性能、DPI、Windows 证据已入库。
 - 本轮修复与测试提交：公式温差属性（`Formula.difference`）、降采样按 `config_id` 分区、测点选择器重构、存储统计语义、导出取消/失败清理、长历史压力与物理 DPI 检查。
-- 测试命令：`.venv\Scripts\python.exe -m pytest -q`；结果：222 passed, 1 skipped（REFPROP 授权）。
+- 测试命令：`.venv\Scripts\python.exe -m pytest -q`；结果：224 passed, 1 skipped（REFPROP 授权）。
 
 ## 现场待办
 
@@ -119,3 +119,14 @@
 ## Windows 构建状态说明
 
 按本轮指示未重复完整打包。上一次 Windows 综合构建为 run [48910828624](https://github.com/DUPENGCHENG812/hp/actions/runs/48910828624)（提交 `e3476a5`，success）；本轮 `228623d` 的存储/DPI/测试修复尚未进入该构建，待独立审查确认源码后再统一打包。
+
+## 最终针对性修复（单位与滚动）
+
+- **缺测断点单位**：`history_plot()` 现以毫秒计算 `bucket_ms`（24 小时约 1200 像素 → 72,000 ms），`gap = max(2.0, bucket_ms / 1000 * 3)`（24 小时为 216 s）。`history_capacity()` 与 `history_append()` 使用同一 gap，不再出现 1000 倍偏差。
+- **针对性回归**：`tests/test_history_trend.py` 覆盖 24 小时范围、连续 1 分钟数据无断点、中间 30 分钟缺测只插入 1 个 NaN、容量不覆盖早期数据；无效行仍由 `history_series` 转 NaN，与完全缺行分开验证。
+- **DPI 实际滚动**：检查现在通过 `ensureWidgetVisible` 与滚动条移动后重新判定控件是否进入窗口，而不是“有滚动条即通过”；文字截断计入失败。
+- **911×512 历史页**：发现 runs 表可视高度仅 11 px，已为归档分割区设置 90 px 最小高度并调整默认比例；复测 runs 底部行可滚动到达，10 份 DPI 报告失败项为空。
+
+## Phase 5 性能优化登记（不在本轮实施）
+
+- 24 小时 × 64 通道 × 1 秒（5,529,600 行）历史降采样查询耗时 32.27 s（单文件 Parquet、DuckDB 单进程）。已登记为 **Phase 5 性能优化项目**：减少全量扫描、按时间分片或增量缓存；本轮不优化、不重复测试。

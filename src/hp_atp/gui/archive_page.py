@@ -258,6 +258,26 @@ def history_series(rows):
     return grouped
 
 
+def history_bucket_ms(width_seconds):
+    """Downsample a history range to roughly 1200 pixels, never below one second."""
+    return max(1000, int(float(width_seconds) * 1000 / 1200))
+
+
+def history_gap_seconds(bucket_ms):
+    """Missing-span threshold in seconds derived from the millisecond bucket size."""
+    return max(2.0, float(bucket_ms) / 1000.0 * 3)
+
+
+def history_append(buffer, key, points, gap):
+    """Append points and insert NaN rows whenever the gap exceeds the threshold."""
+    previous = None
+    for stamp, value in sorted(points):
+        if previous is not None and stamp - previous > gap:
+            buffer.append(key, stamp, float("nan"))
+        buffer.append(key, stamp, value)
+        previous = stamp
+
+
 def history_capacity(groups, gap):
     """Ring capacity must include the NaN rows inserted for missing spans."""
     capacity = 1
@@ -466,8 +486,10 @@ class ArchivePage(QWidget):
         commands.addStretch()
         layout.addLayout(commands)
         splitter = QSplitter(Qt.Orientation.Vertical)
+        splitter.setChildrenCollapsible(False)
         self.runs = table(("実験", "モード", "開始（ローカル）", "継続", "条件数", "データ量", "記録", "完全性"),
                           extended=True)
+        self.runs.setMinimumHeight(90)
         for index, width in enumerate((245, 104, 165, 75, 70, 104, 120)):
             self.runs.setColumnWidth(index, width)
         self.runs.itemSelectionChanged.connect(self.read_run)
@@ -486,8 +508,9 @@ class ArchivePage(QWidget):
         self.context.addTab(self.intervals, "定常区間")
         self.configs.itemDoubleClicked.connect(lambda *_: self.read_config())
         self.context.addTab(self.configs, "構成バージョン")
+        self.context.setMinimumHeight(90)
         splitter.addWidget(self.context)
-        splitter.setSizes([360, 200])
+        splitter.setSizes([220, 160])
         layout.addWidget(splitter)
         return page
 
@@ -951,12 +974,12 @@ class ArchivePage(QWidget):
             self.message.setText("測定 ID と時間範囲を指定してください。")
             return
         width = (datetime.fromisoformat(selection.end) - datetime.fromisoformat(selection.start)).total_seconds()
-        bucket = max(1, int(width * 1000 / 1000))
+        bucket_ms = history_bucket_ms(width)
 
         def query(token):
             archive = Archive(self.root)
             with token.database() as db:
-                rows = trend_query(db, archive, selection, bucket).fetchall()
+                rows = trend_query(db, archive, selection, bucket_ms).fetchall()
                 event_selection = replace(selection, kinds=("events",), measurements=())
                 events = raw_query(db, archive, event_selection,
                                    ("run_id", "measurement_id", "observed_at", "payload", "reason")).fetchall()
@@ -1003,20 +1026,13 @@ class ArchivePage(QWidget):
                 gaps = sum(1 for a, b in zip(stamps, stamps[1:]) if b - a > gap)
                 return len(ordered) + gaps
 
-            gap = max(2.0, bucket * 3)
+            gap = history_gap_seconds(bucket_ms)
             capacity = history_capacity(groups, gap)
             trend = TrendPage(self.tr, variables, capacity=capacity, initial=tuple(variables),
                               difference_keys=difference_keys)
             trend.span.setCurrentIndex(max(0, trend.span.findData(0)))
             for group, points in groups.items():
-                key = keys[group]
-                ordered = sorted(points)
-                previous = None
-                for stamp, value in ordered:
-                    if previous is not None and stamp - previous > gap:
-                        trend.buffer.append(key, stamp, float("nan"))
-                    trend.buffer.append(key, stamp, value)
-                    previous = stamp
+                history_append(trend.buffer, keys[group], points, gap)
             self.history_trend = trend
             self.history_layout.addWidget(trend)
             for run, name, stamp, payload, reason in events:

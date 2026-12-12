@@ -4,7 +4,9 @@ from math import isnan
 
 import pytest
 
-from hp_atp.gui.archive_page import history_capacity, history_display, history_metadata, history_series
+from hp_atp.acquisition.trend_buffer import LiveTrendBuffer
+from hp_atp.gui.archive_page import (history_append, history_bucket_ms, history_capacity, history_display,
+                                     history_gap_seconds, history_metadata, history_series)
 from hp_atp.models.circuit_analysis import Formula
 
 
@@ -90,6 +92,34 @@ def test_formula_difference_is_an_explicit_attribute():
     assert delta.difference is True and absolute.difference is False
     with pytest.raises(Exception):
         Formula("bad", "a", "K", "bad", difference="yes")
+
+
+def test_history_gap_uses_millisecond_bucket_units():
+    assert history_bucket_ms(86_400) == 72_000
+    assert history_gap_seconds(72_000) == pytest.approx(216.0)
+    assert history_bucket_ms(300) == 1_000
+    assert history_gap_seconds(1_000) == pytest.approx(3.0)
+
+
+def test_history_append_keeps_continuous_data_and_inserts_one_gap():
+    points = [(second, 1.0) for second in range(0, 86_400, 60)]
+    gap = history_gap_seconds(history_bucket_ms(86_400))
+    groups = {("run", "cfg", "high", "Pa"): points}
+    capacity = history_capacity(groups, gap)
+    buffer = LiveTrendBuffer(capacity)
+    history_append(buffer, "high", points, gap)
+    assert buffer.series["high"].size == len(points)
+    assert not any(isnan(value) for value in buffer.series["high"].window(float("-inf"))[1])
+
+    missing = [(second, value) for second, value in points if not 3000 <= second < 4800]
+    groups = {("run", "cfg", "high", "Pa"): missing}
+    capacity = history_capacity(groups, gap)
+    buffer = LiveTrendBuffer(capacity)
+    history_append(buffer, "high", missing, gap)
+    _, values = buffer.series["high"].window(float("-inf"))
+    assert sum(isnan(value) for value in values) == 1
+    assert buffer.series["high"].size == len(missing) + 1
+    assert buffer.series["high"].size <= capacity  # no ring overwrite of early points
 
 
 def test_history_capacity_counts_inserted_nan_gaps():
