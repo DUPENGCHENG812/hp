@@ -289,6 +289,7 @@ def storage_statistics(page):
         size = int(item.get("csv_bytes") or 0)
         if csv_path is not None and csv_path.exists():
             staging += size
+        if item.get("status") != "verified":
             pending += 1
         first, last = item.get("first_at"), item.get("last_at")
         if first and last and size:
@@ -296,9 +297,10 @@ def storage_statistics(page):
             end = datetime.fromisoformat(last)
             seconds = (end - start).total_seconds()
             if seconds > 0:
-                throughput.append((end.timestamp(), size / seconds))
+                throughput.append((end.timestamp(), size, seconds))
     throughput.sort()
-    rate = sum(item[1] for item in throughput[-10:]) / min(10, len(throughput)) if throughput else 0.0
+    recent = throughput[-10:]
+    rate = sum(item[1] for item in recent) / sum(item[2] for item in recent) if recent else 0.0
     free = shutil.disk_usage(page.root).free
     legacy = 0
     if Path(page.legacy_root).exists():
@@ -334,6 +336,72 @@ def storage_statistics(page):
         "cleanable": cleanable, "retention": preferences.retention_mode,
         "total": len(segments),
     }
+
+
+class MeasurementPicker(QDialog):
+    """Searchable, grouped, multi-select measurement chooser with persistent favorites."""
+
+    def __init__(self, parent, metadata, current, favorites_path):
+        super().__init__(parent)
+        self.setWindowTitle("測点選択")
+        self.resize(520, 560)
+        self.metadata = metadata
+        self.checked = set(current)
+        self.settings = QSettings(str(favorites_path), QSettings.Format.IniFormat)
+        self.favorites = set(self.settings.value("favorites", [], type=list))
+        layout = QVBoxLayout(self)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("名称・単位・ID で検索")
+        self.search.textChanged.connect(self.populate)
+        layout.addWidget(self.search)
+        self.listing = QListWidget()
+        self.listing.itemChanged.connect(self.item_changed)
+        self.listing.itemDoubleClicked.connect(self.toggle_favorite)
+        layout.addWidget(self.listing, 1)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        clear = buttons.addButton("選択をクリア", QDialogButtonBox.ButtonRole.ResetRole)
+        clear.clicked.connect(self.clear_selection)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.populate()
+
+    def populate(self, text=""):
+        self.listing.blockSignals(True)
+        self.listing.clear()
+        for identifier, meta in sorted(self.metadata.items(),
+                                       key=lambda pair: (str(pair[1].get("kind")), pair[0])):
+            label = f"{meta.get('name') or identifier} [{meta.get('unit') or '—'}] · {identifier}"
+            if text and text.casefold() not in label.casefold():
+                continue
+            item = QListWidgetItem(("★ " if identifier in self.favorites else "") + label)
+            item.setData(Qt.ItemDataRole.UserRole, identifier)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(Qt.CheckState.Checked if identifier in self.checked else Qt.CheckState.Unchecked)
+            item.setToolTip(str(meta.get("kind") or ""))
+            self.listing.addItem(item)
+        self.listing.blockSignals(False)
+
+    def item_changed(self, item):
+        identifier = item.data(Qt.ItemDataRole.UserRole)
+        (self.checked.add if item.checkState() == Qt.CheckState.Checked else self.checked.discard)(identifier)
+
+    def toggle_favorite(self, item):
+        identifier = item.data(Qt.ItemDataRole.UserRole)
+        (self.favorites.discard if identifier in self.favorites else self.favorites.add)(identifier)
+        self.settings.setValue("favorites", sorted(self.favorites))
+        text = item.text()
+        item.setText(text[2:] if text.startswith("★ ") else "★ " + text)
+
+    def clear_selection(self):
+        self.checked.clear()
+        self.listing.blockSignals(True)
+        for row in range(self.listing.count()):
+            self.listing.item(row).setCheckState(Qt.CheckState.Unchecked)
+        self.listing.blockSignals(False)
+
+    def chosen(self):
+        return sorted(self.checked)
 
 
 class ArchivePage(QWidget):
@@ -489,7 +557,7 @@ class ArchivePage(QWidget):
             f"Parquet: {human_bytes(stats['parquet'])} / 暫定CSV: {human_bytes(stats['staging'])} / "
             f"旧CSV: {human_bytes(stats['legacy'])}\n"
             f"空き容量: {human_bytes(stats['free'])} / 記録速度: {human_bytes(stats['rate'])}/s / "
-            f"記録可能: {remaining}\n"
+            f"記録可能(暫定CSV速度基準): {remaining}\n"
             f"待封存ブロック: {stats['pending']} / {stats['total']} / 保留方針: {stats['retention']}\n"
             f"OneDrive バックアップ: {stats['backup']} / 整理可能CSV: {human_bytes(stats['cleanable'])}"
         )
@@ -849,53 +917,13 @@ class ArchivePage(QWidget):
             self.message.setText("選択した実験の構成情報に測点がありません。")
             return
         current = {item.strip() for item in self.filters["測定 ID"].text().split(",") if item.strip()}
-        favorites_path = Path(self.preferences_path).with_suffix(".favorites.ini")
-        settings = QSettings(str(favorites_path), QSettings.Format.IniFormat)
-        favorites = set(settings.value("favorites", [], type=list))
-        dialog = QDialog(self)
-        dialog.setWindowTitle("測点選択")
-        dialog.resize(520, 560)
-        layout = QVBoxLayout(dialog)
-        search = QLineEdit()
-        search.setPlaceholderText("名称・単位・ID で検索")
-        layout.addWidget(search)
-        listing = QListWidget()
-        layout.addWidget(listing, 1)
-
-        def populate(text=""):
-            listing.clear()
-            for identifier, meta in sorted(metadata.items(),
-                                           key=lambda pair: (str(pair[1].get("kind")), pair[0])):
-                label = f"{meta.get('name') or identifier} [{meta.get('unit') or '—'}] · {identifier}"
-                if text and text.casefold() not in label.casefold():
-                    continue
-                item = QListWidgetItem(("★ " if identifier in favorites else "") + label)
-                item.setData(Qt.ItemDataRole.UserRole, identifier)
-                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-                item.setCheckState(Qt.CheckState.Checked if identifier in current else Qt.CheckState.Unchecked)
-                item.setToolTip(str(meta.get("kind") or ""))
-                listing.addItem(item)
-
-        def toggle_favorite(item):
-            identifier = item.data(Qt.ItemDataRole.UserRole)
-            (favorites.discard if identifier in favorites else favorites.add)(identifier)
-            settings.setValue("favorites", sorted(favorites))
-            populate(search.text())
-
-        populate()
-        search.textChanged.connect(populate)
-        listing.itemDoubleClicked.connect(toggle_favorite)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(dialog.accept)
-        buttons.rejected.connect(dialog.reject)
-        layout.addWidget(buttons)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            chosen = [listing.item(row).data(Qt.ItemDataRole.UserRole) for row in range(listing.count())
-                      if listing.item(row).checkState() == Qt.CheckState.Checked]
-            if chosen:
-                self.filters["測定 ID"].setText(",".join(chosen))
-                self.message.setText(f"{len(chosen)} 測点を選択しました。")
-        dialog.deleteLater()
+        picker = MeasurementPicker(self, metadata, current,
+                                   Path(self.preferences_path).with_suffix(".favorites.ini"))
+        if picker.exec() == QDialog.DialogCode.Accepted:
+            chosen = picker.chosen()
+            self.filters["測定 ID"].setText(",".join(chosen))
+            self.message.setText(f"{len(chosen)} 測点を選択しました。" if chosen else "測点の選択をクリアしました。")
+        picker.deleteLater()
 
     def show_preview_details(self, row, _column=0):
         rows = getattr(self, "_preview_rows", [])

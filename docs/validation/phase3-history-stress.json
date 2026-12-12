@@ -1,0 +1,9 @@
+{
+  "channels": 64,
+  "samples": 300,
+  "query_rows": 19200,
+  "query_ms": 152.9,
+  "render_ms": 299.3,
+  "curves": 64,
+  "points_per_curve": 300
+}

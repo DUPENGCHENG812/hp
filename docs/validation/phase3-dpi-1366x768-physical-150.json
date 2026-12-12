@@ -1,0 +1,67 @@
+{
+  "width": 911,
+  "height": 512,
+  "dpi": 150,
+  "window": [
+    911,
+    512
+  ],
+  "device_pixel_ratio": 1.5,
+  "checks": {
+    "simulation_button": {
+      "visible": true,
+      "text_fits": true,
+      "width": 109
+    },
+    "mode_selector": {
+      "visible": true,
+      "text_fits": true,
+      "width": 111
+    },
+    "estop_button": {
+      "visible": true,
+      "text_fits": true,
+      "width": 72
+    },
+    "test_button": {
+      "visible": true,
+      "text_fits": true,
+      "width": 86
+    },
+    "measurement_summary": {
+      "visible": true,
+      "text_fits": true,
+      "width": 338
+    },
+    "trend": {
+      "visible": true,
+      "text_fits": true,
+      "width": 506
+    },
+    "archive:検索": {
+      "width": 46,
+      "text_fits": true
+    },
+    "archive:トレンド": {
+      "width": 58,
+      "text_fits": true
+    },
+    "archive:測点選択": {
+      "width": 72,
+      "text_fits": true
+    },
+    "archive:CSV・Excel・Parquet 出力": {
+      "width": 159,
+      "text_fits": true
+    },
+    "archive:容量統計を更新": {
+      "width": 108,
+      "text_fits": true
+    },
+    "archive:今すぐ封存ブロックをバックアップ": {
+      "width": 183,
+      "text_fits": true
+    }
+  },
+  "failures": []
+}

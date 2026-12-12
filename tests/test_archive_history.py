@@ -1,3 +1,4 @@
+﻿from concurrent.futures import CancelledError
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -66,6 +67,23 @@ def test_trend_bucket_keeps_extremes_per_config_version(tmp_path):
         trend = trend_query(db, archive, HistoryFilter(run_ids=(run,)), 10000).fetchall()
     assert len({item[1] for item in trend}) == 2
     assert {item[4] for item in trend} >= {5.0, 9.0}
+
+
+def test_export_cancel_and_failure_remove_partial_files(recording, tmp_path):
+    archive, run = recording
+    selection = HistoryFilter(run_ids=(run,), kinds=("raw",))
+    token = Cancellation()
+    token.cancel()
+    with pytest.raises(CancelledError):
+        export(archive, selection, tmp_path / "cancelled.csv", cancel=token)
+    assert not (tmp_path / "cancelled.csv").exists()
+    assert not list(tmp_path.glob(".*.partial"))
+
+    destination = tmp_path / "target.csv"
+    destination.mkdir()
+    with pytest.raises(OSError):
+        export(archive, selection, destination)
+    assert not list(tmp_path.glob(".*.partial"))
 
 
 def test_stable_intervals_and_exports(recording, tmp_path):

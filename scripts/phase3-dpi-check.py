@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from PySide6.QtCore import QPoint, Qt
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QPushButton, QTabWidget
 
 from hp_atp.communication.mock_client import MockClient
 from hp_atp.core.config_manager import ConfigManager
@@ -25,7 +25,8 @@ def run(args):
         root = Path(folder)
         os.chdir(root)
         window = MainWindow(replace(ConfigManager.defaults(), data_directory=str(root / "records")),
-                            SimulationSession(MockClient(SimulationConfig.load())), root / "refprop.json")
+                            SimulationSession(MockClient(SimulationConfig.load())), root / "refprop.json",
+                            background=True)
         try:
             window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
             window.resize(args.width, args.height)
@@ -57,13 +58,40 @@ def run(args):
                 inside(key, widget)
             if window.home.measurement_summary.viewport().height() < 60:
                 failures.append("measurement_height")
+            if args.archive_page:
+                window.nav.setCurrentRow(window.pages["experiment"])
+                page = window.archive_page
+                outer = next(tab for tab in window.findChildren(QTabWidget) if tab.indexOf(page) >= 0)
+                outer.setCurrentWidget(page)
+                labels = {
+                    1: ("検索", "トレンド", "測点選択", "CSV・Excel・Parquet 出力"),
+                    2: ("容量統計を更新", "今すぐ封存ブロックをバックアップ"),
+                }
+                for tab_index, button_labels in labels.items():
+                    page.tabs.setCurrentIndex(tab_index)
+                    for _ in range(10):
+                        app.processEvents()
+                    buttons = {button.text(): button for button in page.findChildren(QPushButton)}
+                    for label in button_labels:
+                        widget = buttons.get(label)
+                        if widget is None or not widget.isVisibleTo(window):
+                            failures.append(f"archive_button:{label}")
+                            continue
+                        top_left = widget.mapTo(window, QPoint(0, 0))
+                        if top_left.x() < 0 or top_left.y() < 0:
+                            failures.append(f"archive_button:{label}")
+                        checks[f"archive:{label}"] = {"width": widget.width(),
+                                                      "text_fits": widget.width() >=
+                                                      widget.fontMetrics().horizontalAdvance(label) + 4}
+                if page.runs.height() < 40:
+                    failures.append("archive_runs_height")
             report = {"width": args.width, "height": args.height, "dpi": args.dpi,
                       "window": [window.width(), window.height()],
                       "device_pixel_ratio": window.devicePixelRatioF(),
                       "checks": checks, "failures": failures}
             output.parent.mkdir(parents=True, exist_ok=True)
             output.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
-            print(json.dumps(report, ensure_ascii=False))
+            print(json.dumps(report, ensure_ascii=True))
             return 0 if not failures else 1
         finally:
             window.close()
@@ -77,4 +105,6 @@ if __name__ == "__main__":
     parser.add_argument("--height", type=int, default=768)
     parser.add_argument("--dpi", type=int, default=100)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--archive-page", action="store_true",
+                        help="Also check archive history/storage buttons and scrolling")
     raise SystemExit(run(parser.parse_args()))
