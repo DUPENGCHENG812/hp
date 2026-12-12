@@ -72,11 +72,14 @@ class FanReading:
     airflow_m3h: float | None = None
     response_ms: float | None = None
     updated_at: datetime | None = None
+    refreshed_at: datetime | None = None
+    last_success_at: datetime | None = None
     valid: bool = False
     reason: str = ""
     state: BenchState = BenchState.DISCONNECTED
     source: str = "SIMULATED"
     fault: SimFault = SimFault.NONE
+    run_requested: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,6 +93,11 @@ class DeviceSnapshot:
     errors: int = 0
     last_error: str = ""
     last_communication: datetime | None = None
+    reads: int = 0
+    last_valid_at: datetime | None = None
+    read_period_s: float = 1.0
+    read_interval_s: float | None = None
+    continuous: bool = False
     fan: FanReading | None = None
     serial: dict = field(default_factory=dict)
     note: str = ""

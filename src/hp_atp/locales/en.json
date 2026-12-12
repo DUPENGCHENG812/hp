@@ -756,5 +756,6 @@
   "diagnostics_protection_period": "Protection check interval",
   "diagnostics_control_period": "Control interval",
   "pc_receive_time": "PC receipt time",
-  "device_sample_time": "Device measurement time"
+  "device_sample_time": "Device measurement time",
+  "device_bench": "Device bench test"
 }

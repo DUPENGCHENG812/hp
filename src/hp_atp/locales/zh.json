@@ -756,5 +756,6 @@
   "diagnostics_protection_period": "保护判断周期",
   "diagnostics_control_period": "控制周期",
   "pc_receive_time": "PC 接收时间",
-  "device_sample_time": "设备测量时间"
+  "device_sample_time": "设备测量时间",
+  "device_bench": "设备单体测试"
 }

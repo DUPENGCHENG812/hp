@@ -563,6 +563,14 @@ class MainWindow(QMainWindow):
             self.open_device_bench()
         dialog.deleteLater()
 
+    def bench_logger_status(self):
+        rows = {**self.startup_checks.rows, **self.startup_checks.runtime_rows}
+        row = rows.get("device_logger")
+        return {"connected": bool(row and row.tone == "ok"),
+                "channels": len(self.channels),
+                "last_valid": "—",
+                "error": row.detail if row else "startup check 未完了"}
+
     def open_device_bench(self) -> None:
         if self.bench is not None or self.protection_test is not None or self.logger_debug is not None:
             return
@@ -578,7 +586,8 @@ class MainWindow(QMainWindow):
         formulas = dict(getattr(self.home, "airflow_formulas", {}))
         ranges = self.home.airflow_ranges() if hasattr(self.home, "airflow_ranges") else {}
         service = BenchService(self.paths.settings.parent,
-                               airflow_provider=lambda kind: (formulas.get(kind.value), ranges.get(kind.value)))
+                               airflow_provider=lambda kind: (formulas.get(kind.value), ranges.get(kind.value)),
+                               profiles=profiles, logger_status=self.bench_logger_status)
         dialog = DeviceBenchDialog(
             self.tr_key, service, profiles, parent=self,
             open_logger=lambda: self.open_logger_debug(profiles.logger),

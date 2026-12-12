@@ -158,3 +158,46 @@ $env:QT_QPA_PLATFORM="offscreen"
 - GitHub Actions `Windows packages` → `Run workflow`（workflow_dispatch），或推送后手动触发；产物为 `ThermoLab-Windows-x64`。
 - 本地构建需要 PyInstaller 与 Inno Setup 6；脚本 `scripts/build-windows.ps1`、`packaging/ThermoLab.iss`。
 - 正式 Tag/Release 需项目负责人确认；Phase 3J 不自动发布。
+
+## Phase 3J 第二轮：状态机、仲裁、读取与记录
+
+### 风扇状态机（bench/service.py `FanSimulator`）
+
+- `target` 是用户目标；`run_requested` 是显式运行请求；`sent` 是已发送值；`acknowledged` 只对当前 `generation` 有效；`feedback` 是物理量反馈。
+- 未 `start()` 不会产生发送、ACK 或反馈；`set_target()` 只更新目标。
+- `start()` 使 `generation` 增加，延迟后发送并 ACK；旧 ACK 不会确认新目标。
+- `stop()` 取消发送与 ACK，反馈按 `tau_s` 自然减速。
+- `inject(TIMEOUT/DISCONNECT/FAULT)` 取消运行请求并清空反馈；`inject(NONE)` 仅复位连接，不自动启动，必须再次 `start()`。
+- `FREEZE` 保留最后反馈值但标记无效；无效/冻结反馈不参与风量计算。
+- `last_success` 是最近成功通信时间，`refreshed_at` 是模拟刷新时间，GUI 分别显示。
+
+### 指令仲裁与互斥（`BenchService._handle`）
+
+- 阻塞（整机运行）时只允许 `stop`、`disconnect`、`record_stop` 及故障复位 `inject(NONE)`；其余请求记录为 blocked。
+- 命令携带 epoch；`stop`/`disconnect`/故障/解除阻塞会推进 epoch，旧 epoch 的普通请求被丢弃（`stale request dropped`）。
+- 同一风扇的目标请求合并为最新值；重复 `start` 被拒绝。
+- GUI 按钮启用状态直接来自同一 `blocked` 状态与设备连接状态。
+- `close()`/`reject()`/窗口关闭均停止线程并结束记录；服务关闭幂等。
+
+### 读取模式
+
+- 物理模拟固定 20 Hz；连续读取周期由 `start_continuous(kind, period_s)` 控制（0.1–60 s），单次读取不推进物理时间。
+- `DeviceSnapshot` 提供 `reads`、`last_valid_at`、`read_period_s`、`read_interval_s`、`continuous`。
+- GUI 记录周期（0.2 s）、GUI 刷新（120 ms）与读取周期彼此独立。
+
+### 记录
+
+- 每次记录以 `bench/<UTC 微秒>-<device>/` 建目录，含 `samples.csv`、`session.json`、`comm.log`；同秒创建不会冲突。
+- `session.json` 含设备、型号、配置版本、参数（风量公式/范围、读取周期）、开始/结束、停止原因、事件列表。
+- GUI 只列出当前设备的历史记录；导出前显示设备、Session、开始时间并确认；支持 CSV 与日志分别导出。
+
+### 测量设备页面
+
+- LR8450：显示既有启动检查/Logger 调试可提供的连接状态、频道数、最新错误；不新建第二套连接。
+- WT1806R：保留既有 FC04 只读诊断说明；页面模拟值明确标记 SIMULATED，真实连续功率未接入。
+- Micro Motion 1700：使用 `ConnectionProfiles.flow` 的通道、电压范围、流量范围与单位；未配置或无效时不显示换算流量；趋势显示电压与流量（模拟）。
+
+### 截图与语言
+
+- `scripts/phase3j-screenshots.py` 从 `hp_atp/locales/<lang>.json` 加载正式翻译，使用 Fusion + `gui/theme`，默认日语，支持 `--language zh/en`。
+- 截图场景：主界面、SA/EA 运行、通信故障锁存、恢复后等待启动、冻结、趋势、P板、流量计、Logger、历史导出、互斥禁用、Logger 调试。

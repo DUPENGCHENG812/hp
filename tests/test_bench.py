@@ -167,8 +167,8 @@ def test_gui_static_pages_expose_existing_diagnostics(tmp_path):
     from hp_atp.gui.device_bench import DeviceBenchDialog
 
     profiles = ConnectionProfiles(
-        flow=AnalogProfile(channel="CH1", low_v=1.0, high_v=5.0, unit="kg/h"))
-    service = BenchService(tmp_path)
+        flow=AnalogProfile(channel="CH1", low_v=1.0, high_v=5.0, low_flow=0.0, high_flow=100.0, unit="kg/h"))
+    service = BenchService(tmp_path, profiles=profiles)
     dialog = DeviceBenchDialog(lambda key: key, service, profiles, open_logger=lambda: None,
                                open_connections=lambda: None)
     try:
@@ -177,14 +177,20 @@ def test_gui_static_pages_expose_existing_diagnostics(tmp_path):
             if dialog._kind_of(dialog.devices.item(row)) == DeviceKind.FLOW:
                 dialog.devices.setCurrentRow(row)
                 break
-        assert "CH1" in dialog.static_text.text() and "kg/h" in dialog.static_text.text()
+        pump(0.5)
+        dialog.refresh()
+        assert dialog.flow_labels["channel"].text() == "CH1"
+        assert dialog.flow_labels["unit"].text() == "kg/h"
+        assert dialog.flow_labels["value"].text() != "未取得"
         assert not dialog.open_logger_button.isEnabled()
         for row in range(dialog.devices.count()):
             if dialog._kind_of(dialog.devices.item(row)) == DeviceKind.LOGGER:
                 dialog.devices.setCurrentRow(row)
                 break
+        pump(0.2)
+        dialog.refresh()
         assert dialog.open_logger_button.isEnabled()
-        assert "Logger" in dialog.static_text.text()
+        assert "HIOKI" in dialog.static_text.text()
     finally:
         dialog.close()
         app.processEvents()
@@ -253,6 +259,441 @@ def test_main_window_bench_guard_and_open(tmp_path, monkeypatch):
     finally:
         window.close()
         app.processEvents()
+
+
+def test_target_before_start_does_not_drive_fan():
+    fan = FanSimulator(DeviceKind.SA_FAN)
+    fan.connect()
+    fan.set_target(600)
+    now = __import__("datetime").datetime.now(__import__("datetime").UTC)
+    for _ in range(10):
+        fan.tick(0.1, now)
+    assert fan.feedback is None and fan.sent is None and fan.acknowledged is False
+    assert fan.run_requested is False
+    fan.start()
+    fan.pending_since = 0
+    fan.tick(0.2, now)
+    assert fan.sent == 600 and fan.acknowledged is True
+    for _ in range(20):
+        fan.tick(0.1, now)
+    assert fan.feedback is not None and fan.feedback > 0
+
+
+def test_timeout_reset_requires_explicit_restart():
+    fan = FanSimulator(DeviceKind.SA_FAN)
+    fan.connect()
+    fan.set_target(500)
+    fan.start()
+    fan.pending_since = 0
+    for _ in range(20):
+        fan.tick(0.1, __import__("datetime").datetime.now(__import__("datetime").UTC))
+    assert fan.feedback and fan.feedback > 0
+    fan.inject(SimFault.TIMEOUT)
+    fan.tick(0.1, __import__("datetime").datetime.now(__import__("datetime").UTC))
+    assert fan.connected is False and fan.feedback is None
+    fan.inject(SimFault.NONE)
+    fan.tick(0.1, __import__("datetime").datetime.now(__import__("datetime").UTC))
+    assert fan.connected is True and fan.feedback is None
+    assert fan.sent is None and fan.acknowledged is False and fan.run_requested is False
+    fan.start()
+    assert fan.sent is None and fan.acknowledged is False
+
+
+def test_disconnect_reset_requires_explicit_restart():
+    fan = FanSimulator(DeviceKind.SA_FAN)
+    fan.connect()
+    fan.set_target(400)
+    fan.start()
+    fan.pending_since = 0
+    fan.tick(0.2, __import__("datetime").datetime.now(__import__("datetime").UTC))
+    fan.inject(SimFault.DISCONNECT)
+    assert fan.feedback is None and fan.connected is False
+    fan.inject(SimFault.NONE)
+    fan.tick(0.2, __import__("datetime").datetime.now(__import__("datetime").UTC))
+    assert fan.connected is True and fan.feedback is None
+    assert fan.run_requested is False and fan.sent is None
+
+
+def test_fault_reset_clears_feedback_and_waits_for_start():
+    fan = FanSimulator(DeviceKind.SA_FAN)
+    fan.connect()
+    fan.set_target(700)
+    fan.start()
+    fan.pending_since = 0
+    for _ in range(20):
+        fan.tick(0.1, __import__("datetime").datetime.now(__import__("datetime").UTC))
+    assert fan.feedback and fan.feedback > 0
+    fan.inject(SimFault.FAULT)
+    assert fan.feedback is None
+    fan.inject(SimFault.NONE)
+    now = __import__("datetime").datetime.now(__import__("datetime").UTC)
+    for _ in range(10):
+        fan.tick(0.1, now)
+    assert fan.feedback is None and fan.run_requested is False
+    fan.start()
+    fan.pending_since = 0
+    fan.tick(0.2, now)
+    assert fan.sent == 700
+
+
+def test_stop_allows_deceleration_and_old_ack_is_not_reused():
+    fan = FanSimulator(DeviceKind.SA_FAN)
+    fan.connect()
+    fan.set_target(600)
+    fan.start()
+    fan.pending_since = 0
+    for _ in range(10):
+        fan.tick(0.1, __import__("datetime").datetime.now(__import__("datetime").UTC))
+    assert fan.acknowledged is True
+    fan.stop()
+    assert fan.acknowledged is False and fan.sent is None
+    speed = fan.feedback
+    fan.tick(0.1, __import__("datetime").datetime.now(__import__("datetime").UTC))
+    assert fan.feedback is not None and 0 <= fan.feedback < speed
+    fan.set_target(900)
+    fan.start()
+    assert fan.acknowledged is False and fan.sent is None
+    fan.pending_since = 0
+    fan.tick(0.1, __import__("datetime").datetime.now(__import__("datetime").UTC))
+    assert fan.acknowledged is True and fan.sent == 900
+
+
+def test_freeze_keeps_value_invalid_and_keeps_last_success_separate():
+    fan = FanSimulator(DeviceKind.SA_FAN)
+    fan.connect()
+    fan.set_target(300)
+    fan.start()
+    fan.pending_since = 0
+    for _ in range(10):
+        fan.tick(0.1, __import__("datetime").datetime.now(__import__("datetime").UTC))
+    reading = fan.reading(airflow_m3h=99)
+    assert reading.valid is True and reading.airflow_m3h == 99
+    last_success = reading.last_success_at
+    fan.inject(SimFault.FREEZE)
+    later = __import__("datetime").datetime.now(__import__("datetime").UTC)
+    fan.tick(0.1, later)
+    frozen = fan.reading(airflow_m3h=99)
+    assert frozen.valid is False and frozen.airflow_m3h is None
+    assert frozen.feedback_rpm == pytest.approx(reading.feedback_rpm)
+    assert frozen.refreshed_at is not None and frozen.last_success_at == last_success
+
+
+def test_record_metadata_parameters_and_events(bench, tmp_path):
+    bench.connect(DeviceKind.SA_FAN)
+    bench.start_record(DeviceKind.SA_FAN, note="metadata", parameters={"airflow_formula": "rpm * 2",
+                                                                     "airflow_range": [0, 2000]})
+    pump(0.3)
+    bench.inject(DeviceKind.SA_FAN, SimFault.TIMEOUT)
+    pump(0.3)
+    bench.stop_record("faulted")
+    pump(0.4)
+    data = json.loads(next((tmp_path / "bench").glob("*/session.json")).read_text(encoding="utf-8"))
+    assert data["parameters"]["airflow_formula"] == "rpm * 2"
+    assert data["config_version"].startswith("phase3j")
+    assert data["ended_at"] and data["stop_reason"] == "faulted"
+    assert any("fault" in event["text"] for event in data["events"])
+
+
+def test_gui_export_success_and_failure(bench, tmp_path, monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    from PySide6.QtWidgets import QMessageBox
+
+    from hp_atp.communication.profiles import ConnectionProfiles
+    from hp_atp.gui.device_bench import DeviceBenchDialog
+
+    bench.start_record(DeviceKind.SA_FAN, note="export")
+    pump(0.3)
+    bench.stop_record("export")
+    pump(0.4)
+    dialog = DeviceBenchDialog(lambda key: key, bench, ConnectionProfiles())
+    try:
+        dialog.devices.setCurrentRow(0)
+        page = dialog.fan_pages[DeviceKind.SA_FAN]
+        dialog.refresh_sessions(DeviceKind.SA_FAN, page)
+        monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
+        target = tmp_path / "exported.csv"
+        monkeypatch.setattr("hp_atp.gui.device_bench.QFileDialog.getSaveFileName",
+                            lambda *args, **kwargs: (str(target), "CSV (*.csv)"))
+        dialog.export_record(DeviceKind.SA_FAN, page, "csv")
+        assert target.is_file() and target.stat().st_size > 0
+        assert "書き出しました" in page.w["disabled_reason"].text()
+        bad = tmp_path / "directory.csv"
+        bad.mkdir()
+        monkeypatch.setattr("hp_atp.gui.device_bench.QFileDialog.getSaveFileName",
+                            lambda *args, **kwargs: (str(bad), "CSV (*.csv)"))
+        dialog.export_record(DeviceKind.SA_FAN, page, "csv")
+        assert "失敗" in page.w["disabled_reason"].text()
+    finally:
+        dialog.close()
+        app.processEvents()
+
+
+def test_reject_releases_service(bench):
+    app = QApplication.instance() or QApplication([])
+    from hp_atp.communication.profiles import ConnectionProfiles
+    from hp_atp.gui.device_bench import DeviceBenchDialog
+
+    dialog = DeviceBenchDialog(lambda key: key, bench, ConnectionProfiles())
+    dialog.show()
+    bench.connect(DeviceKind.SA_FAN)
+    pump(0.3)
+    dialog.reject()
+    app.processEvents()
+    assert bench._closed is True and bench._thread is None
+
+
+def test_main_window_real_bench_dialog_closes(tmp_path):
+    from dataclasses import replace
+
+    from PySide6.QtCore import QTimer
+
+    from hp_atp.communication.mock_client import MockClient
+    from hp_atp.core.config_manager import ConfigManager
+    from hp_atp.core.simulation_session import SimulationSession
+    from hp_atp.gui.device_bench import DeviceBenchDialog
+    from hp_atp.gui.main_window import MainWindow
+    from hp_atp.simulation.config import SimulationConfig
+
+    app = QApplication.instance() or QApplication([])
+    settings = replace(ConfigManager.defaults(), data_directory=str(tmp_path / "records"))
+    window = MainWindow(settings, SimulationSession(MockClient(SimulationConfig.load())),
+                        tmp_path / "refprop.json")
+    try:
+        QTimer.singleShot(400, lambda: [dialog.close() for dialog in window.findChildren(DeviceBenchDialog)])
+        window.open_device_bench()
+        app.processEvents()
+        from PySide6.QtCore import QEvent
+
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        assert window.bench is None
+        assert not window.findChildren(DeviceBenchDialog)
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_blocked_allows_stop_but_rejects_ordinary_commands(bench):
+    bench.connect(DeviceKind.SA_FAN)
+    bench.fan_target(DeviceKind.SA_FAN, 500)
+    bench.fan_start(DeviceKind.SA_FAN)
+    pump(2.2)
+    bench.set_blocked_reason("実験実行中")
+    bench.fan_target(DeviceKind.SA_FAN, 800)
+    bench.fan_start(DeviceKind.SA_FAN)
+    pump(0.4)
+    assert snapshot(bench, DeviceKind.SA_FAN).connected is True
+    assert snapshot(bench, DeviceKind.SA_FAN).fan.target_rpm == pytest.approx(500)
+    logs = bench.snapshot()[1]
+    assert any("blocked" in item.text for item in logs)
+    bench.fan_stop(DeviceKind.SA_FAN)
+    pump(0.4)
+    assert snapshot(bench, DeviceKind.SA_FAN).fan.run_requested is False
+
+
+def test_stale_requests_are_dropped_after_epoch_change(bench):
+    bench.connect(DeviceKind.SA_FAN)
+    bench.fan_target(DeviceKind.SA_FAN, 300)
+    bench.fan_start(DeviceKind.SA_FAN)
+    pump(0.4)
+    bench._commands.put(("target", (DeviceKind.SA_FAN,), 0))
+    bench._epoch = 7
+    pump(0.4)
+    assert snapshot(bench, DeviceKind.SA_FAN).fan.target_rpm == pytest.approx(300)
+    assert any("stale request dropped" in item.text for item in bench.snapshot()[1])
+
+
+def test_duplicate_start_is_rejected(bench):
+    bench.connect(DeviceKind.SA_FAN)
+    bench.fan_start(DeviceKind.SA_FAN)
+    bench.fan_start(DeviceKind.SA_FAN)
+    pump(0.5)
+    logs = [item.text for item in bench.snapshot()[1]]
+    assert any("bench_already_running" in text for text in logs)
+
+
+def test_single_read_does_not_advance_physics(bench):
+    bench.connect(DeviceKind.SA_FAN)
+    bench.fan_target(DeviceKind.SA_FAN, 400)
+    bench.fan_start(DeviceKind.SA_FAN)
+    pump(2.0)
+    fan = bench.fans[DeviceKind.SA_FAN]
+    before = fan.feedback
+    bench._cmd_read_once(DeviceKind.SA_FAN)
+    assert fan.feedback == before
+
+
+def test_continuous_read_period_and_stop(bench):
+    bench.connect(DeviceKind.SA_FAN)
+    bench.fan_target(DeviceKind.SA_FAN, 300)
+    bench.start_continuous(DeviceKind.SA_FAN, 0.2)
+    pump(1.1)
+    device = snapshot(bench, DeviceKind.SA_FAN)
+    assert device.continuous is True and device.reads >= 2
+    assert device.read_interval_s is not None
+    count = device.reads
+    bench.stop_continuous(DeviceKind.SA_FAN)
+    pump(0.5)
+    assert snapshot(bench, DeviceKind.SA_FAN).reads == count
+
+
+def test_close_during_record_releases_files(bench, tmp_path):
+    bench.connect(DeviceKind.SA_FAN)
+    bench.start_record(DeviceKind.SA_FAN, note="close")
+    pump(0.6)
+    bench.close()
+    sessions = list((tmp_path / "bench").glob("*/session.json"))
+    assert sessions
+    data = json.loads(sessions[0].read_text(encoding="utf-8"))
+    assert data["ended_at"] and data["stop_reason"] == "closed"
+    assert sessions[0].with_name("samples.csv").exists()
+
+
+def test_sessions_in_same_second_do_not_collide(tmp_path):
+    service = BenchService(tmp_path)
+    service.start()
+    try:
+        service.start_record(DeviceKind.SA_FAN, note="one")
+        pump(0.2)
+        service.stop_record("one")
+        pump(0.3)
+        service.start_record(DeviceKind.SA_FAN, note="two")
+        pump(0.2)
+        service.stop_record("two")
+        pump(0.3)
+        directories = [path for path in (tmp_path / "bench").iterdir()]
+        assert len(directories) == 2
+        assert len({path.name for path in directories}) == 2
+    finally:
+        service.close()
+
+
+def test_sessions_are_filtered_per_device(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    from hp_atp.communication.profiles import ConnectionProfiles
+    from hp_atp.gui.device_bench import DeviceBenchDialog
+
+    service = BenchService(tmp_path)
+    service.start()
+    try:
+        service.start_record(DeviceKind.SA_FAN, note="sa")
+        pump(0.2)
+        service.stop_record("sa")
+        pump(0.3)
+        service.start_record(DeviceKind.EA_FAN, note="ea")
+        pump(0.2)
+        service.stop_record("ea")
+        pump(0.3)
+        dialog = DeviceBenchDialog(lambda key: key, service, ConnectionProfiles())
+        sa = [data["device"] for _, data in dialog._sessions(DeviceKind.SA_FAN)]
+        ea = [data["device"] for _, data in dialog._sessions(DeviceKind.EA_FAN)]
+        assert sa == ["sa_fan"] and ea == ["ea_fan"]
+        dialog.close()
+        app.processEvents()
+    finally:
+        service.close()
+
+
+def test_gui_buttons_follow_backend_block(bench):
+    app = QApplication.instance() or QApplication([])
+    from hp_atp.communication.profiles import ConnectionProfiles
+    from hp_atp.gui.device_bench import DeviceBenchDialog
+
+    dialog = DeviceBenchDialog(lambda key: key, bench, ConnectionProfiles())
+    try:
+        dialog.devices.setCurrentRow(0)
+        bench.connect(DeviceKind.SA_FAN)
+        pump(0.3)
+        dialog.refresh()
+        page = dialog.fan_pages[DeviceKind.SA_FAN].w
+        assert page["start"].isEnabled() is True
+        bench.set_blocked_reason("実験実行中")
+        pump(0.2)
+        dialog.refresh()
+        assert page["start"].isEnabled() is False
+        assert page["apply"].isEnabled() is False
+        assert page["stop"].isEnabled() is True
+        assert page["disconnect"].isEnabled() is True
+    finally:
+        dialog.close()
+        app.processEvents()
+
+
+def test_gui_export_rejects_other_device_record(bench, tmp_path, monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    from PySide6.QtWidgets import QMessageBox
+
+    from hp_atp.communication.profiles import ConnectionProfiles
+    from hp_atp.gui.device_bench import DeviceBenchDialog
+
+    bench.start_record(DeviceKind.SA_FAN, note="sa")
+    pump(0.3)
+    bench.stop_record("sa")
+    pump(0.3)
+    dialog = DeviceBenchDialog(lambda key: key, bench, ConnectionProfiles())
+    try:
+        dialog.devices.setCurrentRow(0)
+        page = dialog.fan_pages[DeviceKind.SA_FAN].w
+        ea_dir = tmp_path / "bench" / "fake-ea"
+        ea_dir.mkdir()
+        (ea_dir / "session.json").write_text(json.dumps(
+            {"device": "ea_fan", "device_name": "EA", "model": "EA", "session_id": "fake",
+             "started_at": "2026-01-01T00:00:00+00:00"}), encoding="utf-8")
+        page["sessions"].clear()
+        page["sessions"].addItem("fake", str(ea_dir))
+        dialog.export_record(DeviceKind.SA_FAN, dialog.fan_pages[DeviceKind.SA_FAN], "csv")
+        assert "別デバイス" in page["disabled_reason"].text()
+        monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
+        target = tmp_path / "out.csv"
+        monkeypatch.setattr("hp_atp.gui.device_bench.QFileDialog.getSaveFileName",
+                            lambda *args, **kwargs: (str(target), "CSV (*.csv)"))
+        dialog.export_record(DeviceKind.SA_FAN, dialog.fan_pages[DeviceKind.SA_FAN], "csv")
+        assert "別デバイス" in page["disabled_reason"].text()
+    finally:
+        dialog.close()
+        app.processEvents()
+
+
+def test_pboard_connect_is_rejected_when_blocked(bench):
+    bench.set_blocked_reason("実験実行中")
+    bench.connect(DeviceKind.PBOARD)
+    bench.pboard_request("SIM:READ")
+    pump(0.3)
+    assert bench.pboard_connected is False
+    assert any("blocked" in item.text for item in bench.snapshot()[1])
+
+
+def test_latest_target_wins_and_is_sent_once(bench):
+    bench.connect(DeviceKind.SA_FAN)
+    bench.fan_start(DeviceKind.SA_FAN)
+    for value in (100, 200, 300):
+        bench.fan_target(DeviceKind.SA_FAN, value)
+    pump(0.4)
+    assert snapshot(bench, DeviceKind.SA_FAN).fan.target_rpm == pytest.approx(300)
+    targets = [item for item in bench.snapshot()[1] if item.text.startswith("target ")]
+    assert len(targets) <= 2
+
+
+def test_flow_requires_user_calibration(bench, tmp_path):
+    from hp_atp.communication.profiles import AnalogProfile, ConnectionProfiles
+
+    configured = BenchService(tmp_path / "configured", profiles=ConnectionProfiles(
+        flow=AnalogProfile(channel="CH1", low_v=1.0, high_v=5.0, low_flow=10.0, high_flow=110.0, unit="kg/h")))
+    configured.start()
+    try:
+        pump(0.3)
+        flow = configured.snapshot()[0][DeviceKind.FLOW].serial
+        assert flow["valid"] is True and flow["value"] == pytest.approx(60.0)
+        assert flow["channel"] == "CH1" and flow["source"] == "SIMULATED"
+    finally:
+        configured.close()
+    unconfigured = BenchService(tmp_path / "unconfigured", profiles=ConnectionProfiles())
+    unconfigured.start()
+    try:
+        pump(0.3)
+        flow = unconfigured.snapshot()[0][DeviceKind.FLOW].serial
+        assert flow["valid"] is False and flow["value"] is None
+    finally:
+        unconfigured.close()
 
 
 def test_gui_shows_independent_fan_readings(tmp_path):

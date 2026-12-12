@@ -1,30 +1,15 @@
-"""Phase 3J device bench dialog: simulation-first, no real control writes."""
+﻿"""Phase 3J device bench dialog: simulation-first, no real control writes."""
 
+import json
 import shutil
 from datetime import UTC, datetime
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (
-    QComboBox,
-    QDialog,
-    QDoubleSpinBox,
-    QFileDialog,
-    QFormLayout,
-    QHBoxLayout,
-    QHeaderView,
-    QLabel,
-    QLineEdit,
-    QListWidget,
-    QListWidgetItem,
-    QPushButton,
-    QSplitter,
-    QStackedWidget,
-    QTableWidget,
-    QTableWidgetItem,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtWidgets import (QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout,
+                               QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
+                               QPushButton, QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem,
+                               QVBoxLayout, QWidget)
 
 from hp_atp.bench.models import BenchState, DeviceKind, SimFault
 from hp_atp.bench.service import ALL_DEVICES
@@ -49,11 +34,12 @@ class DeviceBenchDialog(QDialog):
         super().__init__(parent)
         self.tr_key, self.service, self.profiles = tr, service, profiles
         self.open_logger, self.open_connections = open_logger, open_connections
-        self.setWindowTitle("機器単体テスト")
+        self.setWindowTitle(tr("device_bench") if tr("device_bench") != "device_bench" else "機器単体テスト")
         self.resize(1280, 760)
         self.setMinimumSize(860, 500)
         self.service.start()
         self._last_event = {}
+        self._closed = False
         layout = QVBoxLayout(self)
         warning = QLabel("シミュレーション専用 · 実機制御は無効（プロトコル・安全条件未確認）")
         warning.setObjectName("alarmBanner")
@@ -76,6 +62,8 @@ class DeviceBenchDialog(QDialog):
             self.pages.addWidget(page)
         self.pboard_page = self.pboard_panel()
         self.pages.addWidget(self.pboard_page)
+        self.flow_page = self.flow_panel()
+        self.pages.addWidget(self.flow_page)
         self.static_page = self.static_panel()
         self.pages.addWidget(self.static_page)
         self.devices.currentRowChanged.connect(self.page_changed)
@@ -87,6 +75,8 @@ class DeviceBenchDialog(QDialog):
             for key, unit in (("target", "rpm"), ("feedback", "rpm"), ("airflow", "m³/h")):
                 name = f"{kind.value}:{key}"
                 self.variables[name] = (f"{'SA' if kind == DeviceKind.SA_FAN else 'EA'} {key}", unit, float)
+        self.variables["flow:voltage"] = ("流量計 電圧", "V", float)
+        self.variables["flow:value"] = ("流量計 流量", "m³/h", float)
         self.trend = TrendPage(self.tr_key, self.variables, capacity=20_000, initial=tuple(self.variables))
         right_layout.addWidget(self.trend, 3)
         self.log = QTableWidget(0, 4)
@@ -95,12 +85,13 @@ class DeviceBenchDialog(QDialog):
         self.log.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         right_layout.addWidget(self.log, 2)
         splitter.addWidget(right)
-        splitter.setSizes([220, 520, 540])
+        splitter.setSizes([220, 540, 520])
         self.timer = QTimer(self, interval=120)
         self.timer.timeout.connect(self.refresh)
         self.timer.start()
         self.devices.setCurrentRow(0)
 
+    # -- fan page ------------------------------------------------------
     def fan_page(self, kind):
         page = QWidget()
         page.kind = kind
@@ -108,22 +99,17 @@ class DeviceBenchDialog(QDialog):
         layout = QVBoxLayout(page)
         form = QFormLayout()
         device = ALL_DEVICES[kind]
-        w["name"] = QLabel(f"{device.name} / {device.model}")
-        w["transport"] = QLabel(device.transport)
-        w["protocol"] = QLabel(f"{device.capability.protocol} · シミュレーター")
-        w["state"] = QLabel("未接続")
-        w["identified"] = QLabel("未識別")
-        w["updated"] = QLabel("—")
-        w["response"] = QLabel("—")
-        w["timeouts"] = QLabel("0")
-        w["errors"] = QLabel("0")
-        w["last_error"] = QLabel("—")
-        w["source"] = QLabel("SIMULATED")
-        for label, key in (("機器", "name"), ("通信方式", "transport"), ("プロトコル", "protocol"),
-                           ("状態", "state"), ("識別", "identified"), ("最終通信", "updated"),
-                           ("応答時間", "response"), ("タイムアウト", "timeouts"),
-                           ("エラー回数", "errors"), ("最新エラー", "last_error"),
-                           ("データ出所", "source")):
+        for label, key, value in (
+            ("機器", "name", f"{device.name} / {device.model}"),
+            ("通信方式", "transport", device.transport),
+            ("プロトコル", "protocol", f"{device.capability.protocol} · シミュレーター"),
+            ("状態", "state", "未接続"), ("識別", "identified", "未識別"),
+            ("運転要求", "run_requested", "停止"), ("最終通信", "last_success", "—"),
+            ("更新時刻", "refreshed", "—"), ("応答時間", "response", "—"),
+            ("タイムアウト", "timeouts", "0"), ("エラー回数", "errors", "0"),
+            ("最新エラー", "last_error", "—"), ("データ出所", "source", "SIMULATED"),
+        ):
+            w[key] = QLabel(value)
             form.addRow(label, w[key])
         layout.addLayout(form)
         read_form = QFormLayout()
@@ -135,10 +121,8 @@ class DeviceBenchDialog(QDialog):
             read_form.addRow(label, w[key])
         layout.addLayout(read_form)
         controls = QHBoxLayout()
-        w["connect"] = QPushButton("接続")
-        w["disconnect"] = QPushButton("切断")
-        w["read"] = QPushButton("単発読取")
-        for key in ("connect", "disconnect", "read"):
+        for key, label in (("connect", "接続"), ("disconnect", "切断"), ("read", "単発読取")):
+            w[key] = QPushButton(label)
             controls.addWidget(w[key])
         layout.addLayout(controls)
         target_row = QHBoxLayout()
@@ -148,29 +132,62 @@ class DeviceBenchDialog(QDialog):
         w["target"].setSuffix(" rpm")
         for key, label in (("apply", "目標値を適用"), ("start", "模擬起動"), ("stop", "模擬停止")):
             w[key] = QPushButton(label)
+        target_row.insertWidget(0, QLabel("目標入力"))
         for key in ("target", "apply", "start", "stop"):
             target_row.addWidget(w[key])
         layout.addLayout(target_row)
+        read_row = QHBoxLayout()
+        w["period"] = QDoubleSpinBox()
+        w["period"].setRange(0.1, 60)
+        w["period"].setDecimals(1)
+        w["period"].setValue(1.0)
+        w["period"].setSuffix(" s")
+        w["continuous_start"] = QPushButton("連続読取開始")
+        w["continuous_stop"] = QPushButton("連続読取停止")
+        read_row.addWidget(QLabel("読取周期"))
+        for key in ("period", "continuous_start", "continuous_stop"):
+            read_row.addWidget(w[key])
+        layout.addLayout(read_row)
+        stats_row = QHBoxLayout()
+        w["reads"] = QLabel("成功 0")
+        w["interval"] = QLabel("実周期 —")
+        w["last_valid"] = QLabel("最終有効 —")
+        w["continuous"] = QLabel("連続停止")
+        for key in ("reads", "interval", "last_valid", "continuous"):
+            stats_row.addWidget(w[key])
+        layout.addLayout(stats_row)
         fault_row = QHBoxLayout()
         w["fault"] = QComboBox()
         for label, value in FAULTS:
             w["fault"].addItem(label, value)
         w["inject"] = QPushButton("障害を注入")
-        w["recover"] = QPushButton("復旧")
+        w["recover"] = QPushButton("復旧（明示再起動待ち）")
         fault_row.addWidget(QLabel("模擬障害"))
-        fault_row.addWidget(w["fault"])
-        fault_row.addWidget(w["inject"])
-        fault_row.addWidget(w["recover"])
+        for key in ("fault", "inject", "recover"):
+            fault_row.addWidget(w[key])
         layout.addLayout(fault_row)
+        note_row = QHBoxLayout()
+        w["note"] = QLineEdit()
+        w["note"].setPlaceholderText("テスト備考")
+        note_row.addWidget(QLabel("備考"))
+        note_row.addWidget(w["note"], 1)
+        layout.addLayout(note_row)
         record_row = QHBoxLayout()
-        w["record_start"] = QPushButton("記録開始")
-        w["record_stop"] = QPushButton("記録停止")
-        w["export"] = QPushButton("CSV/ログを書き出す")
-        w["session"] = QLabel("—")
-        for key in ("record_start", "record_stop", "export"):
+        for key, label in (("record_start", "記録開始"), ("record_stop", "記録停止"),
+                           ("export_csv", "CSV 書き出し"), ("export_log", "ログ 書き出し")):
+            w[key] = QPushButton(label)
             record_row.addWidget(w[key])
-        record_row.addWidget(w["session"], 1)
         layout.addLayout(record_row)
+        history_row = QHBoxLayout()
+        w["sessions"] = QComboBox()
+        w["sessions"].setMinimumWidth(260)
+        w["refresh_sessions"] = QPushButton("履歴更新")
+        history_row.addWidget(QLabel("テスト履歴"))
+        history_row.addWidget(w["sessions"], 1)
+        history_row.addWidget(w["refresh_sessions"])
+        layout.addLayout(history_row)
+        w["session"] = QLabel("—")
+        layout.addWidget(w["session"])
         w["disabled_reason"] = QLabel()
         w["disabled_reason"].setObjectName("caption")
         layout.addWidget(w["disabled_reason"])
@@ -181,14 +198,20 @@ class DeviceBenchDialog(QDialog):
         w["apply"].clicked.connect(lambda: self.service.fan_target(kind, w["target"].value()))
         w["start"].clicked.connect(lambda: self.service.fan_start(kind))
         w["stop"].clicked.connect(lambda: self.service.fan_stop(kind))
+        w["continuous_start"].clicked.connect(
+            lambda: self.service.start_continuous(kind, w["period"].value()))
+        w["continuous_stop"].clicked.connect(lambda: self.service.stop_continuous(kind))
         w["inject"].clicked.connect(lambda: self.service.inject(kind, w["fault"].currentData()))
         w["recover"].clicked.connect(lambda: self.service.inject(kind, SimFault.NONE))
-        w["record_start"].clicked.connect(lambda: self.service.start_record(kind, note="device bench"))
+        w["record_start"].clicked.connect(lambda: self.start_record(kind, page))
         w["record_stop"].clicked.connect(lambda: self.service.stop_record("operator"))
-        w["export"].clicked.connect(lambda: self.export_record(page))
+        w["export_csv"].clicked.connect(lambda: self.export_record(kind, page, "csv"))
+        w["export_log"].clicked.connect(lambda: self.export_record(kind, page, "log"))
+        w["refresh_sessions"].clicked.connect(lambda: self.refresh_sessions(kind, page))
         page.w = w
         return page
 
+    # -- other pages ---------------------------------------------------
     def pboard_panel(self):
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -230,15 +253,24 @@ class DeviceBenchDialog(QDialog):
             lambda: self.service.pboard_request(self.pboard_command.text().strip() or "SIM:READ"))
         return page
 
-    def scan_serial_ports(self):
-        try:
-            ports = serial_ports()
-        except (OSError, ImportError) as exc:
-            self.pboard_port_label.setText(f"ポート取得失敗: {exc}")
-            return
-        self.pboard_port_label.setText(
-            "検出ポート: " + (", ".join(f"{item.device} ({item.description})" for item in ports)
-                              if ports else "なし"))
+    def flow_panel(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        form = QFormLayout()
+        self.flow_labels = {}
+        for label, key in (("機器", "name"), ("バインドチャンネル", "channel"), ("生電圧", "voltage"),
+                           ("電圧範囲", "voltage_range"), ("流量範囲", "flow_range"), ("換算流量", "value"),
+                           ("単位", "unit"), ("更新時刻", "updated"), ("有効性", "valid"),
+                           ("データ出所", "source")):
+            self.flow_labels[key] = QLabel("—")
+            form.addRow(label, self.flow_labels[key])
+        layout.addLayout(form)
+        note = QLabel("Micro Motion 1700 は Logger のアナログチャンネル経由です。"
+                      "未設定・無効時は換算流量を表示しません。シミュレーション値は明示されます。")
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        layout.addStretch(1)
+        return page
 
     def static_panel(self):
         page = QWidget()
@@ -260,25 +292,75 @@ class DeviceBenchDialog(QDialog):
             lambda: self.open_connections and self.open_connections())
         return page
 
-    def export_record(self, page):
+    # -- records -------------------------------------------------------
+    def _sessions(self, kind):
         root = Path(self.service.root, "bench")
-        directories = sorted(root.glob("*")) if root.is_dir() else []
-        directory = self.service.record_directory() or (directories[-1] if directories else None)
-        if directory is None:
-            page.w["disabled_reason"].setText("書き出せる記録がありません。")
+        records = []
+        for path in sorted(root.glob("*/session.json")) if root.is_dir() else []:
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if data.get("device") == kind.value:
+                records.append((path.parent, data))
+        return records
+
+    def refresh_sessions(self, kind, page):
+        combo = page.w["sessions"]
+        combo.clear()
+        for directory, data in reversed(self._sessions(kind)):
+            combo.addItem(f"{data.get('started_at', '')[:19]} · {data.get('session_id')}", str(directory))
+        if combo.count() == 0:
+            combo.addItem("履歴なし", "")
+
+    def start_record(self, kind, page):
+        formula, rpm_range = self.service.airflow_provider(kind)
+        parameters = {"airflow_formula": getattr(formula, "expression", None),
+                      "airflow_range": list(rpm_range) if rpm_range else None,
+                      "read_period_s": page.w["period"].value(),
+                      "continuous": False}
+        self.service.start_record(kind, note=page.w["note"].text().strip(), parameters=parameters)
+        page.w["session"].setText("記録中…")
+        self.refresh_sessions(kind, page)
+
+    def export_record(self, kind, page, extension):
+        combo = page.w["sessions"]
+        directory = Path(combo.currentData()) if combo.currentData() else None
+        if directory is None or not (directory / "session.json").is_file():
+            page.w["disabled_reason"].setText("書き出せる記録を選択してください。")
             return
-        target, _ = QFileDialog.getSaveFileName(self, "記録の書き出し", str(Path.home() / "bench-record.csv"),
-                                                "CSV (*.csv);;ログ (*.log)")
-        if not target:
+        try:
+            data = json.loads((directory / "session.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            page.w["disabled_reason"].setText(f"記録を読めません: {exc}")
             return
-        source = Path(directory) / ("samples.csv" if target.endswith(".csv") else "comm.log")
-        if not source.exists():
+        if data.get("device") != kind.value:
+            page.w["disabled_reason"].setText("別デバイスの記録は書き出せません。")
+            return
+        source = directory / ("samples.csv" if extension == "csv" else "comm.log")
+        if not source.is_file():
             page.w["disabled_reason"].setText(f"{source.name} がありません。")
             return
-        shutil.copyfile(source, target)
+        answer = QMessageBox.question(
+            self, "記録の書き出し",
+            f"機器: {data.get('device_name')} / {data.get('model')}\n"
+            f"Session: {data.get('session_id')}\n開始: {data.get('started_at')}\n"
+            f"ファイル: {source.name}\n\n書き出しますか？")
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        target, _ = QFileDialog.getSaveFileName(
+            self, "記録の書き出し", str(Path.home() / f"{data.get('session_id')}-{source.name}"),
+            "CSV (*.csv);;ログ (*.log);;すべて (*)")
+        if not target:
+            return
+        try:
+            shutil.copyfile(source, target)
+        except OSError as exc:
+            page.w["disabled_reason"].setText(f"書き出し失敗: {exc}")
+            return
         page.w["disabled_reason"].setText(f"書き出しました: {target}")
 
-    # -- polling -------------------------------------------------------
+    # -- navigation/polling --------------------------------------------
     @staticmethod
     def _kind_of(item):
         return DeviceKind(item.data(Qt.ItemDataRole.UserRole))
@@ -290,18 +372,25 @@ class DeviceBenchDialog(QDialog):
         if kind in self.fan_pages:
             self.pages.setCurrentWidget(self.fan_pages[kind])
             self.trend.set_channels((f"{kind.value}:target", f"{kind.value}:feedback", f"{kind.value}:airflow"))
+            self.refresh_sessions(kind, self.fan_pages[kind])
         elif kind == DeviceKind.PBOARD:
             self.pages.setCurrentWidget(self.pboard_page)
+        elif kind == DeviceKind.FLOW:
+            self.pages.setCurrentWidget(self.flow_page)
+            self.trend.set_channels(("flow:voltage", "flow:value"))
+            self.open_logger_button.setEnabled(False)
+            self.open_connections_button.setEnabled(self.open_connections is not None)
         else:
             device = ALL_DEVICES[kind]
             detail = {
                 DeviceKind.LOGGER: "既存の Logger デバッグ（接続確認・チャンネル読取・生応答）を再利用します。",
-                DeviceKind.METER: "既存の Modbus FC04 更新カウンタ読み取り診断のみ。連続電力取得は未確認です。",
-                DeviceKind.FLOW: ("Micro Motion 1700 は 1–5 V アナログ入力として Logger 経由で読みます。"
-                                  f"チャンネル: {self.profiles.flow.channel or '未設定'} · "
-                                  f"{self.profiles.flow.low_v:g}–{self.profiles.flow.high_v:g} V · "
-                                  f"{self.profiles.flow.unit or '単位未設定'}"),
-            }.get(kind, device.note or "読み取り専用の予約項目です。実機制御は行いません。")
+                DeviceKind.METER: "既存の Modbus FC04 更新カウンタ読み取り診断のみ。連続電力取得は未確認です。"
+                                  "画面の測定値は GUI 検証用シミュレーションです。",
+                DeviceKind.COMPRESSOR: "読み取り専用予約。実機制御は禁止されています。",
+                DeviceKind.EEV: "読み取り専用予約。実機制御は禁止されています。",
+                DeviceKind.VALVE: "読み取り専用予約。実機制御は禁止されています。",
+                DeviceKind.RELAY: "読み取り専用予約。実機制御は禁止されています。",
+            }.get(kind, device.note)
             self.static_text.setText(
                 f"{device.name} / {device.model}\n通信方式: {device.transport}\n"
                 f"プロトコル: {device.capability.protocol or '—'}\n{detail}\n"
@@ -309,6 +398,7 @@ class DeviceBenchDialog(QDialog):
             self.open_logger_button.setEnabled(kind == DeviceKind.LOGGER and self.open_logger is not None)
             self.open_connections_button.setEnabled(self.open_connections is not None)
             self.pages.setCurrentWidget(self.static_page)
+            self._fill_log(kind, self.service.snapshot()[1])
 
     def refresh(self):
         snapshots, logs = self.service.snapshot()
@@ -321,7 +411,18 @@ class DeviceBenchDialog(QDialog):
         elif kind == DeviceKind.PBOARD:
             device = snapshots.get(DeviceKind.PBOARD)
             self.pboard_state.setText(STATE_TEXT.get(device.state, "未接続") if device else "未接続")
+            blocked = bool(self.service._blocked_reason)
+            self.pboard_connect.setEnabled(not blocked and not (device and device.connected))
+            self.pboard_disconnect.setEnabled(bool(device and device.connected))
+            self.pboard_send.setEnabled(not blocked and bool(device and device.connected))
             self._fill_log(kind, logs)
+        elif kind == DeviceKind.FLOW:
+            self.refresh_flow(snapshots.get(DeviceKind.FLOW))
+            self._fill_log(kind, logs)
+        elif kind == DeviceKind.METER:
+            self.refresh_meter(snapshots.get(DeviceKind.METER))
+        elif kind == DeviceKind.LOGGER:
+            self.refresh_logger(snapshots.get(DeviceKind.LOGGER))
         else:
             self._fill_log(kind, logs)
 
@@ -332,7 +433,11 @@ class DeviceBenchDialog(QDialog):
         fan = device.fan if device else None
         w["state"].setText(STATE_TEXT.get(device.state, device.state.value) if device else "未接続")
         w["identified"].setText("識別済み" if device and device.identified else "未識別")
-        w["updated"].setText(fan.updated_at.astimezone().strftime("%H:%M:%S") if fan and fan.updated_at else "—")
+        w["run_requested"].setText("あり" if fan and fan.run_requested else "停止")
+        w["last_success"].setText(fan.last_success_at.astimezone().strftime("%H:%M:%S")
+                                  if fan and fan.last_success_at else "—")
+        w["refreshed"].setText(fan.refreshed_at.astimezone().strftime("%H:%M:%S")
+                               if fan and fan.refreshed_at else "—")
         w["response"].setText(f"{fan.response_ms:.0f} ms" if fan and fan.response_ms else "—")
         w["timeouts"].setText(str(device.timeouts if device else 0))
         w["errors"].setText(str(device.errors if device else 0))
@@ -348,15 +453,63 @@ class DeviceBenchDialog(QDialog):
             w["deviation"].setText("—")
         w["airflow"].setText(f"{fan.airflow_m3h:.1f}" if fan and fan.airflow_m3h is not None else "—")
         w["validity"].setText("有効" if fan and fan.valid else (fan.reason if fan and fan.reason else "無効"))
+        w["reads"].setText(f"成功 {device.reads if device else 0}")
+        w["interval"].setText(f"実周期 {device.read_interval_s:.2f}s" if device and device.read_interval_s else "実周期 —")
+        w["last_valid"].setText(f"最終有効 {device.last_valid_at.astimezone().strftime('%H:%M:%S')}"
+                                if device and device.last_valid_at else "最終有効 —")
+        w["continuous"].setText(f"連続読取中 ({device.read_period_s:g}s)" if device and device.continuous
+                                else "連続停止")
         connected = bool(device and device.connected)
-        w["connect"].setEnabled(not connected)
+        blocked = bool(self.service._blocked_reason)
+        w["connect"].setEnabled(not connected and not blocked)
         w["disconnect"].setEnabled(connected)
-        for key in ("apply", "start", "stop", "read"):
-            w[key].setEnabled(connected)
+        for key in ("read", "apply", "start", "record_start", "continuous_start"):
+            w[key].setEnabled(connected and not blocked)
+        w["stop"].setEnabled(connected)
+        w["continuous_stop"].setEnabled(connected)
+        w["record_stop"].setEnabled(True)
         w["disabled_reason"].setText(self.service._blocked_reason)
         self._feed_trend(kind, fan)
         self.trend.draw()
         self._fill_log(kind, logs)
+
+    def refresh_flow(self, device):
+        serial = device.serial if device else {}
+        labels = self.flow_labels
+        labels["name"].setText("Micro Motion 1700 / Logger アナログ")
+        labels["channel"].setText(str(serial.get("channel") or "未設定"))
+        labels["voltage"].setText(f"{serial['voltage']:.2f} V" if serial.get("voltage") is not None else "未取得")
+        labels["voltage_range"].setText(
+            f"{serial.get('low_v', '—')}–{serial.get('high_v', '—')} V" if serial.get("low_v") is not None else "未設定")
+        labels["flow_range"].setText(
+            f"{serial.get('low_flow', '—')}–{serial.get('high_flow', '—')}" if serial.get("low_flow") is not None else "未設定")
+        labels["value"].setText(f"{serial['value']:.2f}" if serial.get("value") is not None else "未取得")
+        labels["unit"].setText(str(serial.get("unit") or "—"))
+        labels["updated"].setText(serial["updated"].astimezone().strftime("%H:%M:%S")
+                                  if serial.get("updated") else "—")
+        labels["valid"].setText("有効" if serial.get("valid") else "無効")
+        labels["source"].setText(str(serial.get("source") or "SIMULATED"))
+        if serial.get("voltage") is not None:
+            self.trend.buffer.append("flow:voltage", datetime.now(UTC).timestamp(), float(serial["voltage"]))
+        if serial.get("value") is not None:
+            self.trend.buffer.append("flow:value", datetime.now(UTC).timestamp(), float(serial["value"]))
+        self.trend.draw()
+
+    def refresh_meter(self, device):
+        serial = device.serial if device else {}
+        self.static_text.setText(
+            "YOKOGAWA WT1806R\n既存の Modbus FC04 更新カウンタ読み取りのみ実装済み。\n"
+            f"模擬測定値: {serial.get('voltage')} V / {serial.get('current')} A / {serial.get('power')} W\n"
+            "出所: SIMULATED（GUI 検証用）\n連続電力取得は正式プロトコル未確認のため未接続です。")
+
+    def refresh_logger(self, device):
+        serial = device.serial if device else {}
+        self.static_text.setText(
+            "HIOKI LR8450\n既存 Logger デバッグ/取得を再利用します。\n"
+            f"接続状態: {'接続' if serial.get('connected') else '未接続'}\n"
+            f"チャンネル数: {serial.get('channels', '—')}\n"
+            f"最近の有効データ: {serial.get('last_valid', '—')}\n"
+            f"最新エラー: {serial.get('error', '—')}")
 
     def _feed_trend(self, kind, fan):
         if fan is None:
@@ -381,7 +534,28 @@ class DeviceBenchDialog(QDialog):
         if entries:
             self.log.scrollToBottom()
 
-    def closeEvent(self, event):  # noqa: N802 - Qt API
+    # -- lifecycle -----------------------------------------------------
+    def scan_serial_ports(self):
+        try:
+            ports = serial_ports()
+        except (OSError, ImportError) as exc:
+            self.pboard_port_label.setText(f"ポート取得失敗: {exc}")
+            return
+        self.pboard_port_label.setText(
+            "検出ポート: " + (", ".join(f"{item.device} ({item.description})" for item in ports)
+                              if ports else "なし"))
+
+    def _shutdown(self):
+        if self._closed:
+            return
+        self._closed = True
         self.timer.stop()
         self.service.close()
+
+    def reject(self):
+        self._shutdown()
+        super().reject()
+
+    def closeEvent(self, event):  # noqa: N802 - Qt API
+        self._shutdown()
         super().closeEvent(event)
