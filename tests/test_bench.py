@@ -1,6 +1,7 @@
 """Phase 3J bench tests: simulation, safety boundaries, protocol and records."""
 
 import csv
+import json
 import time
 
 import pytest
@@ -138,7 +139,8 @@ def test_bench_records_are_isolated_and_exportable(bench, tmp_path):
     assert len(rows) >= 2
     assert rows[0]["source"] == "SIMULATED" and all(row["session_id"] for row in rows)
     assert (sessions[0].parent / "comm.log").exists()
-    assert (sessions[0].parent / "session.json").exists()
+    session = json.loads((sessions[0].parent / "session.json").read_text(encoding="utf-8"))
+    assert session["ended_at"] and session["stop_reason"] == "done"
     assert not (tmp_path / "runtime").exists()
 
 

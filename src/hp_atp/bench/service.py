@@ -131,6 +131,7 @@ class FanSimulator:
     def inject(self, fault: SimFault):
         self.fault = fault
         if fault == SimFault.DISCONNECT:
+            self.errors += 1
             self.connected = False
             self.identified = False
             self.feedback = None
@@ -140,6 +141,7 @@ class FanSimulator:
             self.timeouts += 1
             self.last_error = "bench_timeout"
         if fault == SimFault.FAULT:
+            self.errors += 1
             self.running = False
             self.last_error = "bench_fan_fault"
         if fault == SimFault.NONE:
@@ -377,24 +379,33 @@ class BenchService:
         directory.mkdir(parents=True, exist_ok=False)
         self._record_dir = directory
         self._session = SessionInfo(self._session_id, timestamp, kind, note=note)
+        self._session_data = {"session_id": self._session_id, "device": kind.value, "mode": "SIMULATION",
+                              "started_at": timestamp.isoformat(), "note": note}
         self._csv = (directory / "samples.csv").open("w", encoding="utf-8", newline="")
         self._writer = csv.writer(self._csv)
         self._writer.writerow(["timestamp", "session_id", "device", "source", "target", "sent", "ack",
                                "feedback", "airflow_m3h", "unit", "response_ms", "valid", "reason", "state", "note"])
         self._json = (directory / "session.json").open("w", encoding="utf-8")
-        json.dump({"session_id": self._session_id, "device": kind.value, "mode": "SIMULATION",
-                   "started_at": timestamp.isoformat(), "note": note}, self._json, indent=2)
+        json.dump(self._session_data, self._json, indent=2)
+        self._json.flush()
         self._log_stream = (directory / "comm.log").open("w", encoding="utf-8")
         self._log(kind, "INFO", "record started")
 
     def _cmd_record_stop(self, reason):
         if self._record_dir is None:
             return
-        self._writer.writerow([datetime.now(UTC).isoformat(), self._session_id, self._session.device.value,
+        ended = datetime.now(UTC)
+        self._writer.writerow([ended.isoformat(), self._session_id, self._session.device.value,
                                "SIMULATED", "", "", "", "", "", "", "", False, reason or "stopped", "STOPPED", ""])
-        for stream in (self._csv, self._json, self._log_stream):
+        for stream in (self._csv, self._log_stream):
             if stream is not None:
                 stream.close()
+        if self._json is not None:
+            self._session_data.update(ended_at=ended.isoformat(), stop_reason=reason or "stopped")
+            self._json.seek(0)
+            self._json.truncate()
+            json.dump(self._session_data, self._json, indent=2)
+            self._json.close()
         self._csv = self._json = self._log_stream = None
         self._record_dir = None
 

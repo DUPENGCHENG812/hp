@@ -112,13 +112,18 @@ class DeviceBenchDialog(QDialog):
         w["transport"] = QLabel(device.transport)
         w["protocol"] = QLabel(f"{device.capability.protocol} · シミュレーター")
         w["state"] = QLabel("未接続")
+        w["identified"] = QLabel("未識別")
         w["updated"] = QLabel("—")
         w["response"] = QLabel("—")
         w["timeouts"] = QLabel("0")
+        w["errors"] = QLabel("0")
+        w["last_error"] = QLabel("—")
         w["source"] = QLabel("SIMULATED")
         for label, key in (("機器", "name"), ("通信方式", "transport"), ("プロトコル", "protocol"),
-                           ("状態", "state"), ("最終通信", "updated"), ("応答時間", "response"),
-                           ("タイムアウト", "timeouts"), ("データ出所", "source")):
+                           ("状態", "state"), ("識別", "identified"), ("最終通信", "updated"),
+                           ("応答時間", "response"), ("タイムアウト", "timeouts"),
+                           ("エラー回数", "errors"), ("最新エラー", "last_error"),
+                           ("データ出所", "source")):
             form.addRow(label, w[key])
         layout.addLayout(form)
         read_form = QFormLayout()
@@ -326,9 +331,12 @@ class DeviceBenchDialog(QDialog):
         device = snapshots.get(kind)
         fan = device.fan if device else None
         w["state"].setText(STATE_TEXT.get(device.state, device.state.value) if device else "未接続")
+        w["identified"].setText("識別済み" if device and device.identified else "未識別")
         w["updated"].setText(fan.updated_at.astimezone().strftime("%H:%M:%S") if fan and fan.updated_at else "—")
         w["response"].setText(f"{fan.response_ms:.0f} ms" if fan and fan.response_ms else "—")
         w["timeouts"].setText(str(device.timeouts if device else 0))
+        w["errors"].setText(str(device.errors if device else 0))
+        w["last_error"].setText((device.last_error or "—") if device else "—")
         w["target_value"].setText(f"{fan.target_rpm:.1f}" if fan and fan.target_rpm is not None else "—")
         w["sent"].setText(f"{fan.sent_rpm:.1f}" if fan and fan.sent_rpm is not None else "—")
         w["ack"].setText("ACK あり" if fan and fan.acknowledged else "—")
