@@ -115,3 +115,7 @@
 - **导出执行中取消**：新增 `CancelAfterFirstCheck` 测试，在写入循环内触发取消，验证目标文件不存在且无 `.partial` 残留；此前另有两个取消/失败清理测试。
 - **24 小时历史查询**：批量生成 Parquet（64 通道 × 86,400 秒 = 5,529,600 行）：生成 5.0 s、Parquet 103.9 MB；降采样到 185,472 行（29.8:1），查询 32.27 s，64 曲线渲染 0.25 s，tracemalloc 峰值 80.6 MiB，RSS 109.5→214.8 MiB，保留无效行 1,152 条，ch0 峰值 386.399 与期望一致。报告 `docs/validation/phase3-history-24h.json`。
   条件：单文件 Parquet、DuckDB 单进程、REFPROP 未连接；查询在后台线程执行，未在本轮测量查询期间的 GUI 心跳。
+
+## Windows 构建状态说明
+
+按本轮指示未重复完整打包。上一次 Windows 综合构建为 run [48910828624](https://github.com/DUPENGCHENG812/hp/actions/runs/48910828624)（提交 `e3476a5`，success）；本轮 `228623d` 的存储/DPI/测试修复尚未进入该构建，待独立审查确认源码后再统一打包。
