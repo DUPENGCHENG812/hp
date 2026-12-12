@@ -14,6 +14,15 @@ from hp_atp.bench.protocol import SimulatedCodec, SimulatedPBoard
 from hp_atp.bench.service import FanSimulator
 
 
+def wait_until(predicate, timeout=5.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if predicate():
+            return True
+        pump(0.05)
+    return predicate()
+
+
 def pump(seconds=0.2):
     app = QApplication.instance()
     end = time.monotonic() + seconds
@@ -494,8 +503,7 @@ def test_record_write_failure_keeps_service_alive(bench, tmp_path):
     pump(0.4)
     assert bench._thread.is_alive()
     bench.start_record(DeviceKind.SA_FAN, note="retry")
-    pump(0.4)
-    assert bench.record_status()["state"] == "recording"
+    assert wait_until(lambda: bench.record_status()["state"] == "recording")
     bench.stop_record("retry done")
     pump(0.4)
     assert bench.record_status()["state"] in ("stopped", "failed")
@@ -505,14 +513,13 @@ def test_record_start_failure_is_reported_and_retryable(bench, tmp_path):
     blocker = tmp_path / "bench"
     blocker.write_text("not a directory", encoding="utf-8")
     bench.start_record(DeviceKind.SA_FAN, note="should fail")
-    pump(0.5)
+    assert wait_until(lambda: bench.record_status()["state"] == "failed")
     status = bench.record_status()
     assert status["state"] == "failed" and status["error"]
     assert bench._thread is not None and bench._thread.is_alive()
     blocker.unlink()
     bench.start_record(DeviceKind.SA_FAN, note="retry")
-    pump(0.5)
-    assert bench.record_status()["state"] == "recording"
+    assert wait_until(lambda: bench.record_status()["state"] == "recording")
     bench.stop_record("done")
     pump(0.4)
 
